@@ -26,7 +26,7 @@ class RouterOSAPI extends BaseRouterOSAPI {
     }
 }
 
-function createTownApp(env = process.env, sharedRequireAdmin, sharedVouchers = null) {
+function createTownApp(env = process.env, sharedRequireAdmin, sharedVouchers = null, requestRestart) {
 const app = express();
 app.use(express.json({
     limit: '1mb',
@@ -175,6 +175,11 @@ try {
 } catch (error) {
     console.error('Network monitor unavailable:', error.message);
     app.use('/api/admin/network', requireAdminToken, (_req, res) => res.status(503).json({ message: 'Network monitor unavailable. Deploy network-monitor.js and check the inventory file on the server.' }));
+}
+try {
+    require('./system-restart').installSystemRestart(app, requireAdminToken, { env, router: operationRouter, read: readManagerData, save: saveManagerData, requestRestart });
+} catch (error) {
+    console.error('Equipment restart unavailable:', error.message);
 }
 const businessOperations = require('./business-operations').installBusinessOperations(app, {
     requireAdmin: requireAdminToken, read: readManagerData, save: saveManagerData,

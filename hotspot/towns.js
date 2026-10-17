@@ -31,9 +31,10 @@ function loadTowns(env, config = readTownConfig(env)) {
             // Never inherit the first router's credentials for another town.
             for (const key of Object.keys(townEnv)) if (key.startsWith('MIKROTIK_')) delete townEnv[key];
             delete townEnv.NETWORK_INVENTORY_FILE;
+            delete townEnv.NETWORK_RESTART_SWITCHES_FILE;
             if (!town.router || !town.router.MIKROTIK_HOST || !town.router.MIKROTIK_USERNAME || !town.router.MIKROTIK_PASSWORD) throw new Error(`Configure router host, username, and password for town ${town.id}.`);
             for (const [key, value] of Object.entries(town.router)) {
-                if (!/^(MIKROTIK_(HOST|PORT|USERNAME|PASSWORD|REQUEST_TIMEOUT_MS|SSH_PORT|SSH_USERNAME|SSH_PASSWORD|SSH_HOST_SHA256)|NETWORK_(WAN_INTERFACE|INVENTORY_FILE))$/.test(key) || typeof value !== 'string') throw new Error(`Invalid router setting for town ${town.id}. Use string values.`);
+                if (!/^(MIKROTIK_(HOST|PORT|USERNAME|PASSWORD|REQUEST_TIMEOUT_MS|SSH_PORT|SSH_USERNAME|SSH_PASSWORD|SSH_HOST_SHA256)|NETWORK_(WAN_INTERFACE|INVENTORY_FILE|RESTART_SWITCHES_FILE))$/.test(key) || typeof value !== 'string') throw new Error(`Invalid router setting for town ${town.id}. Use string values.`);
                 townEnv[key] = value;
             }
         } else if (town.router) throw new Error('The default town uses the existing .env router settings.');
@@ -57,14 +58,27 @@ function createMultiTownApp({ env = process.env, createTownApp, authInstaller = 
     const app = express();
     let backupService;
     app.use(cors({ origin: env.FRONTEND_ORIGIN || '*', methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'], allowedHeaders: ['Content-Type', 'x-paystack-signature', 'Authorization'] }));
-    app.use((req, res, next) => backupService?.restoring ? res.status(503).json({ message: 'Restore is pending. Restart the backend to apply the backup.' }) : next());
+    app.use((req, res, next) => backupService?.restoring && req.path !== '/api/admin/restart' ? res.status(503).json({ message: 'Restore is pending. Restart the backend to apply the backup.' }) : next());
     const normalJson = express.json({ limit: '1mb', verify: (req, _res, buffer) => { req.rawBody = Buffer.from(buffer); } });
     const backupJson = express.json({ limit: '32mb' });
     app.use((req, res, next) => (req.path === '/api/admin/backup/preview' ? backupJson : normalJson)(req, res, next));
     const requireAdmin = authInstaller(app, { env });
+    let restartPending = false;
+    app.post('/api/admin/restart', requireAdmin, (_req, res) => {
+        res.set('Cache-Control', 'no-store');
+        if (!requestRestart) return res.status(503).json({ success: false, message: 'Restart is available when this backend runs under PM2. Start it with PM2 as ea-soft-api.' });
+        if (restartPending) return res.status(202).json({ success: true, message: 'Backend restart is already scheduled. Sign in again shortly.' });
+        restartPending = true;
+        // Respond before exiting. PM2 restarts the process without needing the router.
+        res.once('finish', () => {
+            try { requestRestart(); }
+            catch (error) { restartPending = false; console.error('Backend restart failed:', error.message); }
+        });
+        res.status(202).json({ success: true, message: 'Backend restart scheduled for all towns. Wait a few seconds, then sign in again.' });
+    });
     if (env.VOUCHER_AUTH_MODE && !['local', 'radius'].includes(env.VOUCHER_AUTH_MODE)) throw new Error('VOUCHER_AUTH_MODE must be local or radius.');
     const shared = env.VOUCHER_AUTH_MODE === 'radius' ? { reservations: new Set() } : null;
-    const instances = new Map(towns.map((town) => [town.id, createTownApp(town.env, requireAdmin, shared)]));
+    const instances = new Map(towns.map((town) => [town.id, createTownApp(town.env, requireAdmin, shared, requestRestart)]));
     backupService = installWorkspaceBackup(app, { env, towns, instances, requireAdmin, requestRestart,
         stopJobs() { jobsStarted = false; backupService?.stopJobs(); for (const instance of instances.values()) instance.stopJobs(); } });
     if (shared) {
@@ -112,7 +126,7 @@ function createMultiTownApp({ env = process.env, createTownApp, authInstaller = 
         const temporary = configFile + '.' + crypto.randomUUID() + '.tmp';
         try {
             if (JSON.stringify(readTownConfig(env)) !== JSON.stringify(savedConfig)) return res.status(409).json({ success: false, message: 'Town configuration changed on the server. Restart the backend before adding another town.' });
-            instance = createTownApp(town.env, requireAdmin, shared);
+            instance = createTownApp(town.env, requireAdmin, shared, requestRestart);
             fs.mkdirSync(path.dirname(configFile), { recursive: true });
             fs.writeFileSync(temporary, JSON.stringify(newConfig, null, 2), { mode: 0o600, flag: 'wx' });
             fs.renameSync(temporary, configFile);

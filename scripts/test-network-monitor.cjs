@@ -164,6 +164,9 @@ async function main() {
     assert.ok(html.includes('NO REPLY')); assert.ok(html.includes('Unavailable'));
     assert.ok(html.includes('Substation 3')); assert.ok(html.includes('192.168.10.2'));
     assert.ok(html.includes('Check Internet')); assert.ok(html.includes('&lt;script&gt;ping error&lt;/script&gt;'));
+    assert.ok(html.includes('Restart backend'));
+    vm.runInContext('networkBusy = true', context);
+    assert.match(vm.runInContext('renderNetwork()', context), /id="network-restart-backend" class="secondary-button" >Restart backend/, 'A stalled network check must not disable the restart button');
     assert.ok(html.includes('Create station')); assert.ok(html.includes('&lt;script&gt;station&lt;/script&gt;'));
     assert.ok(html.includes('value="main"')); assert.ok(!html.includes('CPE610 · EAP110'));
     vm.runInContext('selectedTown = "all"', context);

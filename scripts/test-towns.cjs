@@ -58,7 +58,8 @@ async function main() {
     });
     let server;
     try {
-        const manager = createMultiTownApp({ env, createTownApp: moduleObject.exports.createTownApp });
+        let restarts = 0;
+        const manager = createMultiTownApp({ env, createTownApp: moduleObject.exports.createTownApp, requestRestart: () => { restarts++; } });
         server = manager.app.listen(0, '127.0.0.1');
         await new Promise((resolve) => server.once('listening', resolve));
         let base = `http://127.0.0.1:${server.address().port}`;
@@ -68,11 +69,19 @@ async function main() {
             return { status: response.status, data: await response.json().catch(() => ({})) };
         }
         assert.equal((await request('/api/admin/towns')).status, 401);
+        assert.equal((await request('/api/admin/restart', 'POST')).status, 401);
+        assert.equal(restarts, 0);
         const login = await request('/api/admin/session', 'POST', { email: env.ADMIN_EMAIL, password: 'test-password-123' });
         assert.equal(login.status, 200); token = login.data.token;
         const list = await request('/api/admin/towns');
         assert.equal(list.data.towns.length, 2);
         assert.doesNotMatch(JSON.stringify(list), /secret-one|secret-two|router-one|router-two/);
+        const beforeRestartReads = calls.length;
+        assert.equal((await request('/api/admin/restart', 'POST')).status, 202);
+        assert.equal(restarts, 1, 'The restart callback runs after the HTTP response finishes');
+        assert.equal((await request('/api/admin/restart', 'POST')).status, 202);
+        assert.equal(restarts, 1, 'Repeated clicks do not schedule more restarts');
+        assert.equal(calls.length, beforeRestartReads, 'Backend restart does not require a router connection');
         assert.equal((await request('/api/towns/missing/admin/state')).status, 404);
         assert.equal((await request('/api/towns/all/admin/vouchers', 'POST', {})).status, 404);
         const created = await Promise.all(['default', 'town-two'].map((town) => request(`/api/towns/${town}/admin/vouchers`, 'POST', { username: '123', password: '456', planId: 'daily', amount: 5 })));
@@ -124,6 +133,7 @@ async function main() {
         base = `http://127.0.0.1:${server.address().port}`;
         token = (await request('/api/admin/session', 'POST', { email: env.ADMIN_EMAIL, password: 'test-password-123' })).data.token;
         assert.equal((await request('/api/admin/towns')).data.sharedVouchers, true);
+        assert.equal((await request('/api/admin/restart', 'POST')).status, 503, 'Unsupervised servers cannot claim to restart');
         const beforeShared = calls.length;
         const sharedCreation = await request('/api/towns/default/admin/vouchers', 'POST', { username: '777', password: '888', planId: 'daily' });
         assert.equal(sharedCreation.status, 201);

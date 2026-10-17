@@ -15,7 +15,9 @@ async function main() {
     addEventListener: (_, callback) => { submit = callback; }
   };
   const source = fs.readFileSync('src/main.js', 'utf8');
+  const { renderCustomerDetails } = await import('../src/customer-details.js');
   const context = vm.createContext({
+    renderCustomerDetails, bindTroubleshootingNotes() {},
     crypto, URL, console, setInterval() {}, setTimeout() {},
     window: { location: { protocol: 'https:', host: 'example.test', hostname: 'example.test' } },
     document: { hidden: false, querySelector: (selector) => selector === '#app' ? app : selector === '#admin-login-form' ? form : selector === '#login-error' ? error : selector === '#login-mode' ? {} : null, querySelectorAll: () => [], addEventListener() {} },
@@ -43,6 +45,7 @@ async function main() {
 
   // Missing finance history must not invent finance totals.
   context.fetch = async () => ({ status: 200, ok: true, json: async () => ({ success: true,
+    towns: [{ id: 'default', name: 'Main town' }],
     plans: [{ id: 'daily', name: 'Daily', price: 5 }],
     users: [{ id: 'retained', username: 'EA-123', planId: 'daily', amount: 5, createdAt: Date.now(), status: 'active' }]
   }) });

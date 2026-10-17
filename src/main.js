@@ -105,6 +105,9 @@ let networkAlarm = null;
 let networkOtherStatus = 'all';
 let networkError = '';
 let networkBusy = false;
+let backendRestartBusy = false;
+let backendRestartError = '';
+let equipmentRestartData = null, equipmentRestartBusy = false, equipmentRestartLoading = false, equipmentRestartError = '', equipmentRestartMessage = '';
 let terminalOutput = '';
 let terminalBusy = false;
 let operationsData = null, operationsError = '', operationsBusy = false, operationsQuery = '', operationCustomer = '';
@@ -119,8 +122,11 @@ persist();
 function signOut() {
   networkAlarm?.dispose(); networkAlarm = null;
   customerDetails = null;
+  backendRestartBusy = false; backendRestartError = '';
+  equipmentRestartData = null; equipmentRestartBusy = false; equipmentRestartLoading = false; equipmentRestartError = ''; equipmentRestartMessage = '';
   networkOtherStatus = 'all';
   networkData = null; networkError = ''; networkBusy = false;
+  equipmentRestartData = null; equipmentRestartError = ''; equipmentRestartMessage = '';
   pendingBulkVouchers.clear();
   operationsData = null; operationsError = ''; operationsBusy = false; operationsQuery = ''; operationCustomer = '';
   backupSchedule = null; scheduleLoading = false; scheduleError = '';
@@ -268,7 +274,7 @@ async function apiRequest(pathname, options = {}) {
     if (selectedTown === 'all') throw new Error('Select a town first.');
     pathname = pathname.replace('/api/', `/api/towns/${encodeURIComponent(selectedTown)}/`);
   }
-  const townRoutes = /^\/api\/admin\/(state|plans|vouchers(?:\/[^/]+(?:\/details)?)?|terminal|network(?:\/scan|\/device|\/internet|\/stations)?|reconcile-payment|report-history|operations(?:\?.*)?)$/;
+  const townRoutes = /^\/api\/admin\/(state|plans|vouchers(?:\/[^/]+(?:\/details)?)?|terminal|network(?:\/scan|\/device|\/internet|\/stations|\/restart-system)?|reconcile-payment|report-history|operations(?:\?.*)?)$/;
   if (townRoutes.test(pathname)) {
     if (selectedTown === 'all') throw new Error('Select a town first.');
     pathname = pathname.replace('/api/', `/api/towns/${encodeURIComponent(selectedTown)}/`);
@@ -282,6 +288,22 @@ async function apiRequest(pathname, options = {}) {
   }
 }
 async function performApiRequest(pathname, options = {}) {
+  const timeoutMs = /^\/api\/(?:towns\/[^/]+\/)?admin\/(?:state|network(?:\/(?:scan|internet|restart-system))?|restart)$/.test(pathname) ? 15000 : 60000;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timeout;
+  try {
+    return await Promise.race([
+      performApiRequestTransport(pathname, controller ? { ...options, signal: controller.signal } : options),
+      new Promise((_resolve, reject) => {
+        timeout = setTimeout(() => {
+          reject(new Error('Server request timed out. You can retry or open Network monitor to restart the backend.'));
+          controller?.abort();
+        }, timeoutMs);
+      })
+    ]);
+  } finally { if (typeof clearTimeout === 'function') clearTimeout(timeout); }
+}
+async function performApiRequestTransport(pathname, options = {}) {
   const generation = authGeneration;
   let endpoint;
   try {
@@ -837,6 +859,8 @@ function renderNetwork() {
   return `<div class="heading-row"><div><p class="eyebrow">MANAGEMENT VLAN · 192.168.10.0/24</p><h1>EA-SOFT WIFI NETWORK</h1><p>All 254 host addresses are checked through your MikroTik. Previously discovered devices remain visible.</p></div><button id="network-refresh" class="secondary-button" ${networkBusy || d?.scanning ? 'disabled' : ''}>${d?.scanning ? `Scanning ${d.progress}/254…` : 'Refresh network'}</button></div>
     ${networkError || d?.error ? `<p class="panel" role="alert">${text(networkError || d.error)}</p>` : ''}
     <p role="status">${d?.checkedAt ? `Last finished check: ${text(formatDate(d.checkedAt))}.` : 'No finished check yet.'} ${d?.scanning ? 'A scan is running; previous results stay visible until each device is checked again.' : 'A new scan starts one minute after the previous check finishes while this page is open.'} ${d?.checkedAt && Date.now() - d.checkedAt > 120000 ? 'Readings are stale.' : ''}</p>
+    <section class="panel"><h2>Backend recovery</h2><p>If router checks are stuck, restart the manager backend. This restarts the shared service for all towns and requires everyone to sign in again.</p><button id="network-restart-backend" class="secondary-button" ${backendRestartBusy ? 'disabled' : ''}>${backendRestartBusy ? 'Requesting restart?' : 'Restart backend'}</button>${backendRestartError ? `<p role="alert">${escapeText(backendRestartError)}</p>` : ''}<p>The backend must still be reachable. This button cannot restart a server that is completely offline or unreachable.</p></section>
+    <section class="panel"><h2>Restart network equipment</h2><p>Reboot this town's MikroTik and configured switches, then restart the shared backend. Customers disconnect while equipment restarts.</p>${equipmentRestartData ? `<ul>${equipmentRestartData.targets.map(target => `<li>${escapeText(target.kind)}: ${escapeText(target.name)}${target.address ? ` (${escapeText(target.address)})` : ''}</li>`).join('')}</ul><p>${escapeText(equipmentRestartData.message)}</p>` : '<p>Load the equipment list to check which devices can restart.</p>'}<div class="terminal-actions"><button id="network-restart-equipment" class="secondary-button" ${equipmentRestartBusy || !equipmentRestartData?.allReady ? 'disabled' : ''}>Restart MikroTik, switches &amp; backend</button><button id="network-restart-router" class="secondary-button" ${equipmentRestartBusy || !equipmentRestartData?.routerReady ? 'disabled' : ''}>Restart MikroTik only</button><button id="network-load-equipment" class="secondary-button" ${equipmentRestartLoading || equipmentRestartBusy ? 'disabled' : ''}>${equipmentRestartLoading ? 'Loading equipment...' : 'Check equipment / restart results'}</button></div>${equipmentRestartError ? `<p role="alert">${escapeText(equipmentRestartError)}</p>` : ''}${equipmentRestartMessage ? `<p role="status">${escapeText(equipmentRestartMessage)}</p>` : ''}${equipmentRestartData?.job ? `<p>Last restart: ${escapeText(equipmentRestartData.job.state)} ${escapeText(formatDate(equipmentRestartData.job.startedAt))}</p>${equipmentRestartData.job.results.map(result => `<p>${escapeText(result.name)}: ${escapeText(result.state)}${result.message ? ` - ${escapeText(result.message)}` : ''}</p>`).join('')}` : ''}<p>Switches must support managed remote reboot. Devices without power or management connectivity cannot reboot through this button.</p></section>
     ${renderNetworkAlarm(networkAlarm, escapeText)}
     <section class="panel network-summary"><div>Internet ${status(d?.health.internet)}<small>${text(d?.health.internetMessage || 'Internet has not been checked yet.')}</small>${d?.health.internetCheckedAt ? `<small>Checked ${text(formatDate(d.health.internetCheckedAt))}</small>` : ''}<button id="network-internet-check" class="secondary-button" ${networkBusy || d?.health.internetChecking ? 'disabled' : ''}>Check Internet</button></div><div>MikroTik ${status(d?.health.router)}</div><div>Download <strong>${rate(d?.health.downloadMbps)}</strong></div><div>Upload <strong>${rate(d?.health.uploadMbps)}</strong></div><div>Hotspot active users <strong>${text(d?.health.activeUsers)}</strong></div></section>
     <section class="panel"><h2>Manage stations</h2><p>Create your main station and substations here, then use Assign station / edit on each device to place it in a station.</p>${!stations.length ? '<p>No stations created yet. Your discovered devices are listed under Other.</p>' : ''}
@@ -853,7 +877,7 @@ function renderNetwork() {
 }
 
 async function refreshNetwork(path = '/api/admin/network/scan', options = { method: 'POST' }) {
-  if (!authenticated || selectedTown === 'all' || networkBusy) return;
+  if (!authenticated || selectedTown === 'all' || networkBusy || backendRestartBusy) return;
   const generation = authGeneration, town = selectedTown;
   networkBusy = true;
   try {
@@ -870,6 +894,50 @@ async function refreshNetwork(path = '/api/admin/network/scan', options = { meth
   }
 }
 
+async function loadEquipmentRestart() {
+  if (!authenticated || selectedTown === 'all' || equipmentRestartLoading) return;
+  const town = selectedTown, generation = authGeneration;
+  equipmentRestartLoading = true;
+  try {
+    const result = await apiRequest('/api/admin/network/restart-system');
+    if (town === selectedTown && generation === authGeneration) { equipmentRestartData = result; equipmentRestartError = ''; }
+  } catch (error) { if (town === selectedTown && generation === authGeneration) equipmentRestartError = error.message; }
+  finally {
+    if (town === selectedTown && generation === authGeneration) { equipmentRestartLoading = false; if (activeView === 'network' && authenticated) render(); }
+  }
+}
+async function restartEquipment(mode) {
+  if (!authenticated || equipmentRestartBusy || selectedTown === 'all') return;
+  if (mode === 'all' && !equipmentRestartData?.allReady) return;
+  const description = mode === 'all' ? "all listed switches, this town's MikroTik router and the shared backend for every town" : "this town's MikroTik router";
+  if (!confirm(`Restart ${description}? Customers will lose their connection while equipment reboots.`)) return;
+  const generation = authGeneration, town = selectedTown;
+  equipmentRestartBusy = true; equipmentRestartError = ''; equipmentRestartMessage = '';
+  render();
+  try {
+    const result = await apiRequest('/api/admin/network/restart-system', { method: 'POST', body: JSON.stringify({ mode, confirmation: 'RESTART' }) });
+    if (generation !== authGeneration || town !== selectedTown) return;
+    if (mode === 'all') { signOut(); document.querySelector('#login-error').textContent = result.message; }
+    else { equipmentRestartMessage = result.message; void loadEquipmentRestart(); }
+  } catch (error) { if (generation === authGeneration && town === selectedTown) equipmentRestartError = error.message; }
+  finally { if (generation === authGeneration && town === selectedTown && authenticated) { equipmentRestartBusy = false; render(); } }
+}
+async function restartBackend() {
+  if (!authenticated || accountRole === 'agent' || backendRestartBusy) return;
+  const generation = authGeneration;
+  backendRestartBusy = true; backendRestartError = '';
+  render();
+  try {
+    const result = await apiRequest('/api/admin/restart', { method: 'POST' });
+    if (generation !== authGeneration) return;
+    signOut();
+    document.querySelector('#login-error').textContent = result.message || 'Backend restart requested. Wait a few seconds, then sign in again.';
+  } catch (error) {
+    if (generation === authGeneration && authenticated) backendRestartError = error.message;
+  } finally {
+    if (generation === authGeneration && authenticated) { backendRestartBusy = false; render(); }
+  }
+}
 function bindNetwork() {
   if (activeView !== 'network' || selectedTown === 'all') return;
   document.querySelector('#network-alarm-enable')?.addEventListener('click', async () => { await networkAlarm.enable(); render(); });
@@ -880,6 +948,10 @@ function bindNetwork() {
     render();
     document.querySelector('#network-other-status')?.focus();
   });
+  document.querySelector('#network-restart-equipment')?.addEventListener('click', () => restartEquipment('all'));
+  document.querySelector('#network-restart-router')?.addEventListener('click', () => restartEquipment('router'));
+  document.querySelector('#network-load-equipment')?.addEventListener('click', loadEquipmentRestart);
+  document.querySelector('#network-restart-backend')?.addEventListener('click', restartBackend);
   document.querySelector('#network-refresh')?.addEventListener('click', () => refreshNetwork());
   document.querySelector('#network-internet-check')?.addEventListener('click', () => refreshNetwork('/api/admin/network/internet'));
   const stationForm = document.querySelector('#network-station-form');
@@ -1394,11 +1466,12 @@ function renderAllTowns() {
     <div class="plan-grid">${townSummaries.map((town) => `<article class="panel"><h2>${escapeText(town.name)}</h2><p>${town.available ? `${town.vouchers} vouchers · ${town.active} active` : 'Records unavailable'}</p><p>${town.available ? money(town.revenue) : 'Revenue unavailable'}</p><button class="primary-button" data-town="${escapeText(town.id)}">Open town</button></article>`).join('')}</div>`;
 }
 async function switchTown(id) {
-  if (id === selectedTown || customerDetails || pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan) return;
+  if (id === selectedTown || equipmentRestartBusy || customerDetails || pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan) return;
   if (id !== 'all' && !towns.some((town) => town.id === id)) return;
   selectedTown = id;
   networkOtherStatus = 'all';
   networkData = null; networkError = ''; networkBusy = false;
+  equipmentRestartData = null; equipmentRestartError = ''; equipmentRestartMessage = '';
   operationsData = null; operationsError = ''; operationsQuery = ''; operationCustomer = '';
   hasLoadedState = false;
   financeAvailable = false;
