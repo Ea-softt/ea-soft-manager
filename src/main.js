@@ -1,4 +1,4 @@
-import { createIcons, LayoutDashboard, Users, Tags, Settings, Search, Plus, Download, Upload, MoreHorizontal, Clock3, Database, Wifi, CheckCircle2, AlertTriangle, Trash2, Pencil, X, Save, CalendarDays, Smartphone, ChevronDown, Terminal } from 'lucide';
+import { createIcons, LayoutDashboard, Users, Tags, Settings, Search, Plus, Download, Upload, MoreHorizontal, Clock3, Database, Wifi, House, CheckCircle2, AlertTriangle, Trash2, Pencil, X, Save, CalendarDays, Smartphone, ChevronDown, Terminal } from 'lucide';
 import './style.css';
 import './mobile.css';
 import { createNetworkAlarm, renderNetworkAlarm } from './network-alarm';
@@ -95,6 +95,7 @@ let usageRange = 'daily';
 let dataUsage = null;
 let editingPlan = null;
 let editingUser = null;
+let editingPppoe = null;
 let customerDetails = null;
 let bulkCreating = false;
 const pendingBulkVouchers = new Map();
@@ -114,6 +115,11 @@ let operationsData = null, operationsError = '', operationsBusy = false, operati
 let backupSchedule = null, scheduleLoading = false, scheduleError = '';
 let pendingOperation = null;
 let terminalLastCommand = '';
+let pppoeData = null;
+let pppoeLoading = false;
+let pppoeError = '';
+let pppoeBusy = false;
+let pppoeCredentialNotice = null;
 const selectedVoucherIds = new Set();
 
 function persist() { localStorage.setItem(STORAGE_KEY, JSON.stringify({ settings: { apiUrl: state.settings.apiUrl, currency: state.settings.currency } })); }
@@ -122,6 +128,7 @@ persist();
 function signOut() {
   networkAlarm?.dispose(); networkAlarm = null;
   customerDetails = null;
+  editingPppoe = null; pppoeData = null; pppoeError = ''; pppoeLoading = false; pppoeBusy = false; pppoeCredentialNotice = null;
   backendRestartBusy = false; backendRestartError = '';
   equipmentRestartData = null; equipmentRestartBusy = false; equipmentRestartLoading = false; equipmentRestartError = ''; equipmentRestartMessage = '';
   networkOtherStatus = 'all';
@@ -167,6 +174,7 @@ state.sales = [];
   state.plans = [];
   editingUser = null;
   editingPlan = null;
+  editingPppoe = null;
   selectedVoucherIds.clear();
   activeView = 'overview';
   persist();
@@ -274,7 +282,7 @@ async function apiRequest(pathname, options = {}) {
     if (selectedTown === 'all') throw new Error('Select a town first.');
     pathname = pathname.replace('/api/', `/api/towns/${encodeURIComponent(selectedTown)}/`);
   }
-  const townRoutes = /^\/api\/admin\/(state|plans|vouchers(?:\/[^/]+(?:\/details)?)?|terminal|network(?:\/scan|\/device|\/internet|\/stations|\/restart-system)?|reconcile-payment|report-history|operations(?:\?.*)?)$/;
+  const townRoutes = /^\/api\/admin\/(state|plans|vouchers(?:\/[^/]+(?:\/details)?)?|pppoe(?:\/[^/]+(?:\/(?:enable|disable))?)?|terminal|network(?:\/scan|\/device|\/internet|\/stations|\/restart-system)?|reconcile-payment|report-history|operations(?:\?.*)?)$/;
   if (townRoutes.test(pathname)) {
     if (selectedTown === 'all') throw new Error('Select a town first.');
     pathname = pathname.replace('/api/', `/api/towns/${encodeURIComponent(selectedTown)}/`);
@@ -284,7 +292,7 @@ async function apiRequest(pathname, options = {}) {
   finally {
     pendingRequests -= 1;
     const picker = document.querySelector('#town-select');
-    if (picker) picker.disabled = Boolean(pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan);
+    if (picker) picker.disabled = Boolean(pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan || editingPppoe);
   }
 }
 async function performApiRequest(pathname, options = {}) {
@@ -445,6 +453,7 @@ function render() {
         <nav class="nav-list">
           ${navItem('overview', 'LayoutDashboard', 'Overview')}
           ${navItem('users', 'Users', 'Vouchers & users')}
+          ${navItem('pppoe', 'House', 'Household PPPoE')}
           ${navItem('agents', 'Users', 'Agents & staff')}
           ${navItem('plans', 'Tags', 'Plans & pricing')}
           ${navItem('finances', 'CalendarDays', 'Finances')}
@@ -459,12 +468,12 @@ function render() {
         <div class="sidebar-foot"><span class="status-dot"></span> ${sharedVoucherMode ? 'Vouchers valid in all towns' : 'Admin workspace'}</div>
       </aside>
       <main class="main-content">
-        <header class="topbar"><label class="town-picker">Town<select id="town-select" ${pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan ? 'disabled' : ''}><option value="all" ${selectedTown === 'all' ? 'selected' : ''}>All towns</option>${(towns.length ? towns : [{ id: 'default', name: 'Main town' }]).map((town) => `<option value="${escapeText(town.id)}" ${selectedTown === town.id ? 'selected' : ''}>${escapeText(town.name)}</option>`).join('')}</select></label><div class="mobile-brand">EA-Soft <span>Manager</span></div><div class="top-actions"><button class="icon-button" data-action="export" title="Export backup">${icon('Download')}</button><button class="secondary-button" data-action="sign-out">Sign out</button></div></header>
-        <section class="page-wrap">${syncError ? `<p class="panel" role="alert">${escapeText(syncError)}</p>` : ''}${selectedTown !== 'all' && hasLoadedState && !financeAvailable ? '<p class="panel" role="status">Your backend needs the finance update. Available vouchers and plans are shown; revenue and voucher deletion are unavailable until it is updated.</p>' : ''}${hasLoadedState || activeView === 'notes' || activeView === 'settings' || activeView === 'terminal' || activeView === 'network' || activeView === 'backup' ? renderView({ activeUsers, waitingUsers, revenue, expiring }) : '<section class="panel"><h2>Loading your records</h2><p>No data has loaded yet. A connection error does not mean your records were deleted.</p><button class="secondary-button" data-action="sync">Retry</button></section>'}</section>
+        <header class="topbar"><label class="town-picker">Town<select id="town-select" ${pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan || editingPppoe ? 'disabled' : ''}><option value="all" ${selectedTown === 'all' ? 'selected' : ''}>All towns</option>${(towns.length ? towns : [{ id: 'default', name: 'Main town' }]).map((town) => `<option value="${escapeText(town.id)}" ${selectedTown === town.id ? 'selected' : ''}>${escapeText(town.name)}</option>`).join('')}</select></label><div class="mobile-brand">EA-Soft <span>Manager</span></div><div class="top-actions"><button class="icon-button" data-action="export" title="Export backup">${icon('Download')}</button><button class="secondary-button" data-action="sign-out">Sign out</button></div></header>
+        <section class="page-wrap">${syncError ? `<p class="panel" role="alert">${escapeText(syncError)}</p>` : ''}${selectedTown !== 'all' && hasLoadedState && !financeAvailable ? '<p class="panel" role="status">Your backend needs the finance update. Available vouchers and plans are shown; revenue and voucher deletion are unavailable until it is updated.</p>' : ''}${hasLoadedState || activeView === 'notes' || activeView === 'settings' || activeView === 'terminal' || activeView === 'network' || activeView === 'backup' || activeView === 'pppoe' ? renderView({ activeUsers, waitingUsers, revenue, expiring }) : '<section class="panel"><h2>Loading your records</h2><p>No data has loaded yet. A connection error does not mean your records were deleted.</p><button class="secondary-button" data-action="sync">Retry</button></section>'}</section>
       </main>
     </div>
     ${renderModal()}${renderCustomerDetails(customerDetails, { escapeText, formatDate, formatDataUsage, money, status: voucherDisplayStatus })}`;
-  createIcons({ icons: { LayoutDashboard, Users, Tags, Settings, Search, Plus, Download, Upload, MoreHorizontal, Clock3, Database, Wifi, CheckCircle2, AlertTriangle, Trash2, Pencil, X, Save, CalendarDays, Smartphone, ChevronDown, Terminal } });
+  createIcons({ icons: { LayoutDashboard, Users, Tags, Settings, Search, Plus, Download, Upload, MoreHorizontal, Clock3, Database, Wifi, House, CheckCircle2, AlertTriangle, Trash2, Pencil, X, Save, CalendarDays, Smartphone, ChevronDown, Terminal } });
   bindEvents();
   bindCustomerDetails();
   bindTroubleshootingNotes({ workspace: state.settings.apiUrl, account: accountEmail, openTerminal(command) {
@@ -1071,6 +1080,7 @@ function navItem(view, iconName, label) { return `<button class="nav-item ${acti
 function renderView(stats) {
   if (activeView === 'notes') return renderTroubleshootingNotes({ workspace: state.settings.apiUrl, account: accountEmail, escapeText });
   if (activeView === 'network') return renderNetwork();
+  if (activeView === 'pppoe') return renderPppoe();
   if (activeView === 'operations') return selectedTown === 'all' ? '<section class="panel"><h1>Business operations</h1><p>Select a town to troubleshoot customers, review payments and manage expenses.</p></section>' : renderOperations();
   if (activeView === 'backup') return renderBackup();
   if (activeView === 'agents') return renderAgentManagement();
@@ -1240,6 +1250,153 @@ function renderUsers() {
   const filtered = state.users.filter((user) => `${user.username} ${user.phone} ${getPlan(user.planId)?.name || ''}`.toLowerCase().includes(searchTerm.toLowerCase()) && (statusFilter === 'all' || voucherDisplayStatus(user) === statusFilter));
   return `<div class="heading-row"><div><p class="eyebrow">CUSTOMER LEDGER</p><h1>Vouchers & users</h1><p class="subhead">Every credential, payment, limit, and expiry in one place.</p></div><button class="primary-button" data-action="new-user">${icon('Plus')} New voucher</button></div><div class="toolbar"><label class="search-box">${icon('Search')}<input id="user-search" type="text" inputmode="numeric" pattern="[0-9]*" dir="ltr" style="text-align:left" value="${searchTerm}" placeholder="Search username, phone, or plan" /></label><select id="status-filter"><option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All statuses</option><option value="awaiting" ${statusFilter === 'awaiting' ? 'selected' : ''}>Awaiting first login</option><option value="active" ${statusFilter === 'active' ? 'selected' : ''}>Active</option><option value="used" ${statusFilter === 'used' ? 'selected' : ''}>Used ? expiry unavailable</option><option value="expired" ${statusFilter === 'expired' ? 'selected' : ''}>Expired</option></select><button class="secondary-button" data-action="bulk-users">${icon('Plus')} Bulk vouchers</button><button class="secondary-button" data-action="bulk-delete" ${selectedVoucherIds.size && !bulkDeleting ? '' : 'disabled'}>${icon('Trash2')} ${bulkDeleting ? 'Deleting…' : 'Delete selected (' + selectedVoucherIds.size + ')'}</button><button class="secondary-button" data-action="export">${icon('Download')} Export</button></div><section class="panel table-panel">${userTable(filtered, true)}</section>`;
 }
+function renderPppoe() {
+  if (selectedTown === 'all') return '<section class="panel"><h1>Household PPPoE</h1><p>Select a town to view and manage that MikroTik router’s PPPoE accounts.</p></section>';
+  const accounts = pppoeData?.accounts || [];
+  const profiles = pppoeData?.profiles || [];
+  return `<div class="heading-row"><div><p class="eyebrow">HOUSEHOLD INTERNET</p><h1>PPPoE customers</h1><p class="subhead">Manage household PPPoE logins on the selected town’s MikroTik. Speed settings come from PPP profiles, separate from hotspot plans.</p></div><div class="row-actions"><button class="secondary-button" data-action="refresh-pppoe" ${pppoeLoading || pppoeBusy ? 'disabled' : ''}>${pppoeLoading ? 'Refreshing…' : 'Refresh'}</button><button class="primary-button" data-action="new-pppoe" ${pppoeBusy || !profiles.length ? 'disabled' : ''}>${icon('Plus')} Add household</button></div></div>
+    ${pppoeCredentialNotice ? `<section class="panel" role="status"><div class="panel-head"><div><h2>PPPoE credentials saved</h2><p>Give these details to the household customer. This password is shown only in this session.</p></div><button class="icon-button small" data-action="dismiss-pppoe-credentials" aria-label="Hide credentials">${icon('X', 16)}</button></div><p>Username: <strong>${escapeText(pppoeCredentialNotice.username)}</strong></p><p>Password: <strong>${escapeText(pppoeCredentialNotice.password)}</strong></p></section>` : ''}
+    ${pppoeError ? `<section class="panel" role="alert">${escapeText(pppoeError)} <button class="secondary-button" data-action="refresh-pppoe">Retry</button></section>` : ''}
+    ${pppoeLoading && !pppoeData ? '<section class="panel"><p>Loading PPPoE accounts and router profiles…</p></section>' : ''}
+    ${pppoeData && !profiles.length ? '<section class="panel"><h2>No PPP profiles found</h2><p>Create a PPP profile on the MikroTik first. PPPoE uses these profiles for speed and IP settings; hotspot plans are not used.</p></section>' : ''}
+    ${pppoeData ? `<section class="panel table-panel"><div class="panel-head"><div><p class="eyebrow">${accounts.length} ACCOUNTS</p><h2>Household logins</h2></div></div>${accounts.length ? `<div class="table-scroll"><table><thead><tr><th>Username</th><th>PPP profile</th><th>Speed limit</th><th>Account</th><th>Connection</th><th>Actions</th></tr></thead><tbody>${accounts.map(account => {
+      const profile = profiles.find(item => item.name === account.profile);
+      return `<tr><td>${escapeText(account.username)}</td><td>${escapeText(account.profile || '—')}</td><td>${escapeText(profile?.rateLimit || 'Profile default')}</td><td><span class="pill ${account.disabled ? 'expired' : 'active'}">${account.disabled ? 'Disabled' : 'Enabled'}</span></td><td><span class="pill ${account.connected ? 'active' : 'expired'}">${account.connected ? 'Online' : 'Offline'}</span></td><td><div class="row-actions"><button class="icon-button small" data-action="edit-pppoe" data-id="${escapeText(account.username)}" title="Edit PPPoE account" ${pppoeBusy ? 'disabled' : ''}>${icon('Pencil', 16)}</button><button class="secondary-button" data-action="${account.disabled ? 'enable-pppoe' : 'disable-pppoe'}" data-id="${escapeText(account.username)}" ${pppoeBusy ? 'disabled' : ''}>${account.disabled ? 'Enable' : 'Disable'}</button><button class="icon-button small" data-action="delete-pppoe" data-id="${escapeText(account.username)}" title="Delete PPPoE account" ${pppoeBusy ? 'disabled' : ''}>${icon('Trash2', 16)}</button></div></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty-state">No PPPoE household accounts are configured on this router.</div>'}</section>
+    <section class="panel"><h2>Router PPP profiles</h2><p>These are MikroTik PPP profiles, independent of the hotspot plan catalog.</p><div class="mini-plans">${profiles.map(profile => `<div class="mini-plan"><div><strong>${escapeText(profile.name)}</strong><small>${escapeText(profile.rateLimit || 'No rate limit')} · Local: ${escapeText(profile.localAddress || 'router default')} · Remote: ${escapeText(profile.remoteAddress || 'router default')}</small></div></div>`).join('')}</div></section>` : ''}`;
+}
+async function loadPppoe() {
+  if (!authenticated || selectedTown === 'all' || pppoeLoading) return;
+  if (!hasRemoteApi()) {
+    pppoeError = 'Sign in and connect to the backend to manage PPPoE accounts.';
+    render();
+    return;
+  }
+  const town = selectedTown, generation = authGeneration;
+  pppoeLoading = true;
+  pppoeError = '';
+  render();
+  try {
+    const result = await apiRequest('/api/admin/pppoe');
+    if (generation === authGeneration && town === selectedTown) pppoeData = result;
+  } catch (error) {
+    if (generation === authGeneration && town === selectedTown) pppoeError = error.message;
+  } finally {
+    if (generation === authGeneration && town === selectedTown) {
+      pppoeLoading = false;
+      if (activeView === 'pppoe') render();
+    }
+  }
+}
+async function handlePppoeAction(action, username) {
+  if (!authenticated || pppoeBusy) return;
+  if (selectedTown === 'all') {
+    alert('Select a town first.');
+    return;
+  }
+  if (action === 'refresh-pppoe') return loadPppoe();
+  if (action === 'new-pppoe') {
+    if (!pppoeData?.profiles?.length) {
+      alert('Refresh PPPoE data and create a PPP profile on the MikroTik before adding a household account.');
+      return;
+    }
+    editingPppoe = { profile: pppoeData.profiles[0].name };
+    render();
+    document.querySelector('#pppoe-form [name="username"]')?.focus();
+    return;
+  }
+  if (action === 'edit-pppoe') {
+    const account = pppoeData?.accounts.find(item => item.username === username);
+    if (!account) return;
+    editingPppoe = { ...account };
+    render();
+    document.querySelector('#pppoe-form [name="password"]')?.focus();
+    return;
+  }
+  if (action === 'close-pppoe') {
+    editingPppoe = null;
+    render();
+    return;
+  }
+  if (action === 'dismiss-pppoe-credentials') {
+    pppoeCredentialNotice = null;
+    render();
+    return;
+  }
+  if (action === 'delete-pppoe' && !confirm(`Delete PPPoE account "${username}"? This will disable the login and disconnect any active session.`)) return;
+  if (action === 'disable-pppoe' && !confirm(`Disable PPPoE account "${username}"?`)) return;
+  if (!['enable-pppoe', 'disable-pppoe', 'delete-pppoe'].includes(action)) return;
+  pppoeBusy = true;
+  pppoeError = '';
+  render();
+  try {
+    const encodedUsername = encodeURIComponent(username);
+    if (action === 'delete-pppoe') {
+      await apiRequest(`/api/admin/pppoe/${encodedUsername}`, { method: 'DELETE' });
+    } else {
+      await apiRequest(`/api/admin/pppoe/${encodedUsername}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: action === 'enable-pppoe' })
+      });
+    }
+    pppoeBusy = false;
+    await loadPppoe();
+  } catch (error) {
+    pppoeBusy = false;
+    pppoeError = error.message;
+    render();
+  }
+}
+async function savePppoe(event) {
+  event.preventDefault();
+  if (pppoeBusy || !editingPppoe) return;
+  const form = event.target;
+  const values = Object.fromEntries(new FormData(form));
+  const isEditing = Boolean(editingPppoe.username);
+  const message = document.querySelector('#pppoe-form-message');
+  const submit = form.querySelector('[type="submit"]');
+  pppoeBusy = true;
+  submit.disabled = true;
+  message.textContent = 'Saving account on the router…';
+  try {
+    const path = isEditing
+      ? `/api/admin/pppoe/${encodeURIComponent(editingPppoe.username)}`
+      : '/api/admin/pppoe';
+    await apiRequest(path, { method: isEditing ? 'PUT' : 'POST', body: JSON.stringify(values) });
+    if (values.password) pppoeCredentialNotice = { username: values.username, password: values.password };
+    editingPppoe = null;
+    pppoeBusy = false;
+    await loadPppoe();
+  } catch (error) {
+    pppoeBusy = false;
+    message.textContent = error.message;
+    submit.disabled = false;
+  }
+}
+document.addEventListener('click', event => {
+  const target = event.target instanceof Element ? event.target : null;
+  const actionButton = target?.closest('[data-action]');
+  const pppoeActions = ['refresh-pppoe', 'new-pppoe', 'edit-pppoe', 'close-pppoe', 'enable-pppoe', 'disable-pppoe', 'delete-pppoe', 'dismiss-pppoe-credentials'];
+  if (actionButton && pppoeActions.includes(actionButton.dataset.action)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void handlePppoeAction(actionButton.dataset.action, actionButton.dataset.id);
+    return;
+  }
+  const viewButton = target?.closest('[data-view]');
+  if (viewButton && viewButton.dataset.view !== 'pppoe') pppoeCredentialNotice = null;
+  if (viewButton?.dataset.view === 'pppoe') {
+    queueMicrotask(() => {
+      if (activeView === 'pppoe' && !pppoeData && !pppoeLoading) void loadPppoe();
+    });
+  }
+}, true);
+document.addEventListener('submit', event => {
+  if (event.target instanceof HTMLFormElement && event.target.id === 'pppoe-form') {
+    event.preventDefault();
+    void savePppoe(event);
+  }
+}, true);
 function userTable(users, full = false) {
   if (!users.length) return '<div class="empty-state">No voucher records match this view.</div>';
   return `<div class="table-scroll"><table><thead><tr>${full ? '<th><input type="checkbox" id="select-all-vouchers" aria-label="Select all visible vouchers" ' + (users.every((user) => selectedVoucherIds.has(user.id)) ? 'checked' : '') + (bulkDeleting ? ' disabled' : '') + '></th>' : ''}<th>Customer</th><th>Plan</th><th>Data consumed</th><th>Amount</th><th>Expiry</th><th>Status</th><th></th></tr></thead><tbody>${users.map((user) => `<tr>${full ? '<td><input type="checkbox" data-select-voucher="' + user.id + '" aria-label="Select ' + user.username + '" ' + (selectedVoucherIds.has(user.id) ? 'checked' : '') + (bulkDeleting ? ' disabled' : '') + '></td>' : ''}<td><div class="user-cell"><span class="user-badge">${user.username.slice(-2)}</span><div><button class="text-button customer-details-link" data-customer-details="${escapeText(user.id)}" aria-label="View details for ${escapeText(user.username)}">${escapeText(user.username)}</button><small>${user.phone || 'No phone saved'} · ${user.password}</small></div></div></td><td>${getPlan(user.planId)?.name || 'Custom'}<small class="table-note">${user.dataLimit} GB</small></td>${dataUsageCell(user)}<td>${money(user.amount)}</td><td>${!user.expiresAt && (user.activatedAt || user.hasLoggedIn || Number(user.dataConsumedBytes) > 0) ? 'Expiry unavailable' : formatDate(user.expiresAt)}</td><td>${voucherStatusBadge(user)}</td><td><div class="row-actions"><button class="icon-button small" data-action="edit-user" data-id="${user.id}" title="Edit voucher">${icon('Pencil', 16)}</button><button class="icon-button small" data-action="delete-user" data-id="${user.id}" title="Delete voucher">${icon('Trash2', 16)}</button></div></td></tr>`).join('')}</tbody></table></div>`;
@@ -1409,6 +1566,11 @@ async function openCustomerDetails(id) {
   }
 }
 function renderModal() {
+  if (editingPppoe) {
+    const editing = Boolean(editingPppoe.username);
+    const profiles = pppoeData?.profiles || [];
+    return `<div class="modal-backdrop"><form class="modal" id="pppoe-form"><button type="button" class="close-button" data-action="close-pppoe" aria-label="Close">×</button><p class="eyebrow">HOUSEHOLD PPPoE</p><h2>${editing ? 'Edit PPPoE account' : 'Create household account'}</h2><label>PPPoE username<input name="username" value="${escapeText(editingPppoe.username || '')}" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}" autocomplete="off" ${editing ? 'readonly' : ''} placeholder="e.g. home-102" /></label><label>${editing ? 'Set a new password (optional)' : 'Password'}<input name="password" type="password" maxlength="128" autocomplete="new-password" ${editing ? '' : 'required'} placeholder="${editing ? 'Leave blank to keep current password' : 'Enter PPPoE password'}" /></label><label>Separate PPP profile<select name="profile" required>${profiles.map(profile => `<option value="${escapeText(profile.name)}" ${editingPppoe.profile === profile.name ? 'selected' : ''}>${escapeText(profile.name)}${profile.rateLimit ? ` · ${escapeText(profile.rateLimit)}` : ''}</option>`).join('')}</select></label><p>Credentials and profile are applied directly to the selected town’s MikroTik. Passwords are not displayed in the account list.</p><p id="pppoe-form-message" role="status" aria-live="polite"></p><button class="primary-button full-button" type="submit" ${pppoeBusy ? 'disabled' : ''}>${pppoeBusy ? 'Saving…' : editing ? 'Save changes' : 'Create account'}</button></form></div>`;
+  }
   if (editingUser?.bulk) {
     return `<div class="modal-backdrop"><form class="modal" id="bulk-user-form"><button type="button" class="close-button" data-action="close-modal">${icon('X')}</button><p class="eyebrow">BULK VOUCHERS</p><h2>Create bulk vouchers</h2><label>Plan / package<select name="planId" required>${state.plans.map((plan) => `<option value="${plan.id}">${plan.name} · ${plan.dataLimit} GB · ${plan.duration} ${plan.period} · ${money(plan.price)}</option>`).join('')}</select></label><div class="form-row"><label>Quantity<input name="quantity" type="number" min="1" max="100" step="1" value="10" required /></label><label>Amount paid per voucher<input name="amount" type="number" min="0" step="0.01" value="0" required /></label></div><label>Mobile number (optional)<input name="phone" /></label><p>Leave amount paid at zero for future sales. Connected vouchers start validity on first login.</p><label><span><input name="download" type="checkbox" checked /> Download credentials as CSV</span></label><p id="bulk-progress" role="status" aria-live="polite"></p><button class="primary-button full-button" type="submit" ${state.plans.length ? '' : 'disabled'}>${icon('Save')} Create vouchers</button></form></div>`;
   }
@@ -1466,7 +1628,7 @@ function renderAllTowns() {
     <div class="plan-grid">${townSummaries.map((town) => `<article class="panel"><h2>${escapeText(town.name)}</h2><p>${town.available ? `${town.vouchers} vouchers · ${town.active} active` : 'Records unavailable'}</p><p>${town.available ? money(town.revenue) : 'Revenue unavailable'}</p><button class="primary-button" data-town="${escapeText(town.id)}">Open town</button></article>`).join('')}</div>`;
 }
 async function switchTown(id) {
-  if (id === selectedTown || equipmentRestartBusy || customerDetails || pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan) return;
+  if (id === selectedTown || equipmentRestartBusy || customerDetails || pendingRequests || bulkCreating || bulkDeleting || terminalBusy || editingUser || editingPlan || editingPppoe) return;
   if (id !== 'all' && !towns.some((town) => town.id === id)) return;
   selectedTown = id;
   networkOtherStatus = 'all';
@@ -1479,6 +1641,7 @@ async function switchTown(id) {
   townsComplete = false;
   townSummaries = [];
   state.users = []; state.plans = []; state.sales = []; dataUsage = null;
+  pppoeData = null; pppoeError = ''; pppoeLoading = false; pppoeBusy = false; editingPppoe = null; pppoeCredentialNotice = null;
   agentLedger = { sales: [], payments: [], amountDue: 0 };
   terminalDraft = ''; terminalOutput = '';
   terminalLastCommand = '';

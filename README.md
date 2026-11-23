@@ -41,6 +41,16 @@ exports open a Save dialog. Desktop settings are stored separately from Android
 and the browser. `npm run desktop:smoke` checks that the desktop login screen and
 styles load with Node access disabled in the renderer.
 
+## Household PPPoE
+
+The Household PPPoE menu manages accounts on the selected town's MikroTik.
+Create the required PPP profiles on the router first; the app uses those
+profiles for separate PPPoE speed settings and does not reuse hotspot plans.
+The menu can list, create, edit, enable, disable, and delete PPPoE logins.
+Deleting an account disables it and disconnects its active session. Deploy the
+updated `hotspot/server.js` and rebuild the app (`npm run build`, or the Android
+build command above) before using this feature.
+
 Packaging references: [Electron BrowserWindow](https://www.electronjs.org/docs/latest/api/browser-window)
 and [electron-builder NSIS](https://www.electron.build/nsis.html).
 

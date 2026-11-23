@@ -43,7 +43,7 @@ app.use(cors({
     allowedHeaders: ['Content-Type', 'x-paystack-signature', 'Authorization']
 }));
 
-const BACKEND_VERSION = 'business-operations-2026-09-30';
+const BACKEND_VERSION = 'pppoe-households-2026-11-11';
 const DATA_FILE = env.DATA_FILE || path.join(__dirname, 'data', 'manager.json');
 
 const defaultPlans = [
@@ -1258,6 +1258,110 @@ app.get('/api/health', (req, res) => {
 //         res.status(502).json({ success: false, message: `MikroTik user refresh failed: ${error.message || error}` });
 //     }
 // });
+
+const pppoeUsernamePattern = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$/;
+function publicPppoeAccount(secret, activeNames) {
+    return {
+        username: String(secret.name || ''),
+        profile: String(secret.profile || ''),
+        service: String(secret.service || 'any'),
+        disabled: secret.disabled === true || secret.disabled === 'true',
+        connected: activeNames.has(String(secret.name || ''))
+    };
+}
+app.get('/api/admin/pppoe', requireAdminToken, async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const [secrets, profiles, sessions] = await Promise.all([
+            operationRouter('/ppp/secret/print'),
+            operationRouter('/ppp/profile/print'),
+            operationRouter('/ppp/active/print')
+        ]);
+        const activeNames = new Set(sessions.map(session => String(session.name || '')));
+        return res.json({
+            success: true,
+            accounts: secrets.filter(secret => secret.service === 'pppoe').map(secret => publicPppoeAccount(secret, activeNames)),
+            profiles: profiles.map(profile => ({
+                name: String(profile.name || ''),
+                rateLimit: String(profile['rate-limit'] || ''),
+                localAddress: String(profile['local-address'] || ''),
+                remoteAddress: String(profile['remote-address'] || '')
+            }))
+        });
+    } catch (error) {
+        console.error('PPPoE account listing failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `Could not read PPPoE accounts and profiles from the selected MikroTik: ${error.message || error}` });
+    }
+});
+app.post('/api/admin/pppoe', requireAdminToken, async (req, res) => {
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const profile = typeof req.body?.profile === 'string' ? req.body.profile.trim() : '';
+    if (!pppoeUsernamePattern.test(username)) return res.status(400).json({ success: false, message: 'Username must be 1–64 letters, numbers, dots, underscores, @ signs, or hyphens, and start with a letter or number.' });
+    if (!password || password.length > 128 || /[\u0000-\u001f\u007f]/.test(password)) return res.status(400).json({ success: false, message: 'Enter a password of 1–128 characters without control characters.' });
+    if (!profile || profile.length > 64) return res.status(400).json({ success: false, message: 'Select a PPP profile from the router.' });
+    try {
+        const [secrets, profiles] = await Promise.all([
+            operationRouter('/ppp/secret/print'),
+            operationRouter('/ppp/profile/print')
+        ]);
+        if (secrets.some(secret => String(secret.name || '') === username)) return res.status(409).json({ success: false, message: 'That PPP username already exists on this router.' });
+        if (!profiles.some(item => String(item.name || '') === profile)) return res.status(400).json({ success: false, message: 'The selected PPP profile no longer exists on this router. Refresh and choose another profile.' });
+        await operationRouter('/ppp/secret/add', [`=name=${username}`, `=password=${password}`, `=profile=${profile}`, '=service=pppoe']);
+        return res.status(201).json({ success: true });
+    } catch (error) {
+        console.error('PPPoE account creation failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `PPPoE account creation failed on the selected MikroTik: ${error.message || error}` });
+    }
+});
+app.put('/api/admin/pppoe/:username', requireAdminToken, async (req, res) => {
+    const username = req.params.username;
+    if (!pppoeUsernamePattern.test(username)) return res.status(400).json({ success: false, message: 'Invalid PPPoE username.' });
+    const { enabled } = req.body || {};
+    const profile = typeof req.body?.profile === 'string' ? req.body.profile.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const changingAccount = typeof enabled !== 'boolean';
+    if (changingAccount && !profile && !password) return res.status(400).json({ success: false, message: 'Choose a PPP profile or enter a new password.' });
+    if (password && (password.length > 128 || /[\u0000-\u001f\u007f]/.test(password))) return res.status(400).json({ success: false, message: 'Password must be 128 characters or fewer and contain no control characters.' });
+    if (profile && profile.length > 64) return res.status(400).json({ success: false, message: 'Invalid PPP profile.' });
+    try {
+        const secrets = await operationRouter('/ppp/secret/print');
+        const secret = secrets.find(item => String(item.name || '') === username && item.service === 'pppoe');
+        if (!secret) return res.status(404).json({ success: false, message: 'PPPoE account not found on this router.' });
+        const args = [`=numbers=${secret['.id']}`];
+        if (typeof enabled === 'boolean') args.push(`=disabled=${enabled ? 'no' : 'yes'}`);
+        if (profile) {
+            const profiles = await operationRouter('/ppp/profile/print');
+            if (!profiles.some(item => String(item.name || '') === profile)) return res.status(400).json({ success: false, message: 'The selected PPP profile no longer exists on this router. Refresh and choose another profile.' });
+            args.push(`=profile=${profile}`);
+        }
+        if (password) args.push(`=password=${password}`);
+        await operationRouter('/ppp/secret/set', args);
+        return res.json({ success: true });
+    } catch (error) {
+        console.error('PPPoE account update failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `PPPoE account update failed on the selected MikroTik: ${error.message || error}` });
+    }
+});
+app.delete('/api/admin/pppoe/:username', requireAdminToken, async (req, res) => {
+    const username = req.params.username;
+    if (!pppoeUsernamePattern.test(username)) return res.status(400).json({ success: false, message: 'Invalid PPPoE username.' });
+    try {
+        const secrets = await operationRouter('/ppp/secret/print');
+        const secret = secrets.find(item => String(item.name || '') === username && item.service === 'pppoe');
+        if (!secret) return res.status(404).json({ success: false, message: 'PPPoE account not found on this router.' });
+        await operationRouter('/ppp/secret/set', [`=numbers=${secret['.id']}`, '=disabled=yes']);
+        const sessions = await operationRouter('/ppp/active/print');
+        for (const session of sessions.filter(item => String(item.name || '') === username && item['.id'])) {
+            await operationRouter('/ppp/active/remove', [`=.id=${session['.id']}`]);
+        }
+        await operationRouter('/ppp/secret/remove', [`=numbers=${secret['.id']}`]);
+        return res.json({ success: true });
+    } catch (error) {
+        console.error('PPPoE account deletion failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `PPPoE account deletion failed on the selected MikroTik. If it was connected, it may have been disabled before removal failed: ${error.message || error}` });
+    }
+});
 
 app.get('/api/admin/state', requireAdminToken, async (req, res) => {
     let warning;

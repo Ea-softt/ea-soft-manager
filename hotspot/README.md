@@ -12,6 +12,24 @@ Active traffic appears when RouterOS updates its user counters. Display units us
 
 Deploy the updated backend `server.js` and rebuild the manager frontend together.
 
+## Household PPPoE management
+
+The manager's Household PPPoE menu reads PPP secrets, profiles, and active
+sessions from the selected town's MikroTik. It supports creating, listing,
+editing, enabling, disabling, and deleting PPPoE accounts. Account usernames and
+passwords are stored on RouterOS, not in hotspot voucher records; passwords are
+never returned in the account-list response. Deleting an account disables it,
+disconnects matching active sessions, and then removes the secret.
+
+Create and configure the required entries under **PPP → Profiles** in
+RouterOS before creating a household login. The manager lists those profiles
+separately from hotspot plans and applies the selected profile to each account.
+The MikroTik API account configured for the backend must have read/write access
+to PPP secrets and profiles and permission to remove active PPP sessions.
+Deploy this `server.js`, restart the backend, and rebuild the frontend before
+using the menu. `/api/health` reports `pppoe-households-2026-11-11` when the
+updated backend is running.
+
 ## Architecture
 
 Customer phone
