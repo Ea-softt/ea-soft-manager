@@ -1260,11 +1260,19 @@ app.get('/api/health', (req, res) => {
 // });
 
 const pppoeUsernamePattern = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$/;
+function isValidIpv4(value) {
+    if (typeof value !== 'string' || !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) return false;
+    return value.split('.').every(part => {
+        const num = Number(part);
+        return num >= 0 && num <= 255 && String(num) === part;
+    });
+}
 function publicPppoeAccount(secret, activeNames) {
     return {
         username: String(secret.name || ''),
         profile: String(secret.profile || ''),
         service: String(secret.service || 'any'),
+        remoteAddress: String(secret['remote-address'] || ''),
         disabled: secret.disabled === true || secret.disabled === 'true',
         connected: activeNames.has(String(secret.name || ''))
     };
@@ -1297,9 +1305,11 @@ app.post('/api/admin/pppoe', requireAdminToken, async (req, res) => {
     const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const profile = typeof req.body?.profile === 'string' ? req.body.profile.trim() : '';
+    const remoteAddress = typeof req.body?.remoteAddress === 'string' ? req.body.remoteAddress.trim() : '';
     if (!pppoeUsernamePattern.test(username)) return res.status(400).json({ success: false, message: 'Username must be 1–64 letters, numbers, dots, underscores, @ signs, or hyphens, and start with a letter or number.' });
     if (!password || password.length > 128 || /[\u0000-\u001f\u007f]/.test(password)) return res.status(400).json({ success: false, message: 'Enter a password of 1–128 characters without control characters.' });
     if (!profile || profile.length > 64) return res.status(400).json({ success: false, message: 'Select a PPP profile from the router.' });
+    if (remoteAddress && !isValidIpv4(remoteAddress)) return res.status(400).json({ success: false, message: 'Enter a valid IPv4 address for Remote IP (for example 10.30.0.1) or leave it blank.' });
     try {
         const [secrets, profiles] = await Promise.all([
             operationRouter('/ppp/secret/print'),
@@ -1307,7 +1317,9 @@ app.post('/api/admin/pppoe', requireAdminToken, async (req, res) => {
         ]);
         if (secrets.some(secret => String(secret.name || '') === username)) return res.status(409).json({ success: false, message: 'That PPP username already exists on this router.' });
         if (!profiles.some(item => String(item.name || '') === profile)) return res.status(400).json({ success: false, message: 'The selected PPP profile no longer exists on this router. Refresh and choose another profile.' });
-        await operationRouter('/ppp/secret/add', [`=name=${username}`, `=password=${password}`, `=profile=${profile}`, '=service=pppoe']);
+        const args = [`=name=${username}`, `=password=${password}`, `=profile=${profile}`, '=service=pppoe'];
+        if (remoteAddress) args.push(`=remote-address=${remoteAddress}`);
+        await operationRouter('/ppp/secret/add', args);
         return res.status(201).json({ success: true });
     } catch (error) {
         console.error('PPPoE account creation failed:', error.message || error);
@@ -1320,10 +1332,13 @@ app.put('/api/admin/pppoe/:username', requireAdminToken, async (req, res) => {
     const { enabled } = req.body || {};
     const profile = typeof req.body?.profile === 'string' ? req.body.profile.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const hasRemoteAddress = Object.prototype.hasOwnProperty.call(req.body || {}, 'remoteAddress');
+    const remoteAddress = typeof req.body?.remoteAddress === 'string' ? req.body.remoteAddress.trim() : '';
     const changingAccount = typeof enabled !== 'boolean';
-    if (changingAccount && !profile && !password) return res.status(400).json({ success: false, message: 'Choose a PPP profile or enter a new password.' });
+    if (changingAccount && !profile && !password && !hasRemoteAddress) return res.status(400).json({ success: false, message: 'Choose a PPP profile, enter a new password, or set a Remote IP.' });
     if (password && (password.length > 128 || /[\u0000-\u001f\u007f]/.test(password))) return res.status(400).json({ success: false, message: 'Password must be 128 characters or fewer and contain no control characters.' });
     if (profile && profile.length > 64) return res.status(400).json({ success: false, message: 'Invalid PPP profile.' });
+    if (hasRemoteAddress && remoteAddress && !isValidIpv4(remoteAddress)) return res.status(400).json({ success: false, message: 'Enter a valid IPv4 address for Remote IP (for example 10.30.0.1) or leave it blank.' });
     try {
         const secrets = await operationRouter('/ppp/secret/print');
         const secret = secrets.find(item => String(item.name || '') === username && item.service === 'pppoe');
@@ -1336,6 +1351,7 @@ app.put('/api/admin/pppoe/:username', requireAdminToken, async (req, res) => {
             args.push(`=profile=${profile}`);
         }
         if (password) args.push(`=password=${password}`);
+        if (hasRemoteAddress) args.push(`=remote-address=${remoteAddress}`);
         await operationRouter('/ppp/secret/set', args);
         return res.json({ success: true });
     } catch (error) {

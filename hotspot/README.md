@@ -30,6 +30,10 @@ Deploy this `server.js`, restart the backend, and rebuild the frontend before
 using the menu. `/api/health` reports `pppoe-households-2026-11-11` when the
 updated backend is running.
 
+
+PS C:\Users\User\Downloads\ea-soft-manager\hotspot> tar -czf $env:TEMP\ea-soft-update.tar.gz business-operations.js customer-details.js router-time.js customer.html workspace-backup.js server.js towns.js shared-vouchers.js admin-auth.js terminal.js network-monitor.js package.json package-lock.json
+PS C:\Users\User\Downloads\ea-soft-manager\hotspot> scp $env:TEMP\ea-soft-update.tar.gz root@104.248.239.23:/tmp/ea-soft-update.tar.gz
+
 ## Architecture
 
 Customer phone
