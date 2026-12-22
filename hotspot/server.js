@@ -1293,7 +1293,8 @@ app.get('/api/admin/pppoe', requireAdminToken, async (_req, res) => {
                 name: String(profile.name || ''),
                 rateLimit: String(profile['rate-limit'] || ''),
                 localAddress: String(profile['local-address'] || ''),
-                remoteAddress: String(profile['remote-address'] || '')
+                remoteAddress: String(profile['remote-address'] || ''),
+                onlyOne: String(profile['only-one'] || 'default')
             }))
         });
     } catch (error) {
@@ -1376,6 +1377,81 @@ app.delete('/api/admin/pppoe/:username', requireAdminToken, async (req, res) => 
     } catch (error) {
         console.error('PPPoE account deletion failed:', error.message || error);
         return res.status(502).json({ success: false, message: `PPPoE account deletion failed on the selected MikroTik. If it was connected, it may have been disabled before removal failed: ${error.message || error}` });
+    }
+});
+
+const pppoeProfileNamePattern = /^[A-Za-z0-9][A-Za-z0-9_ .@-]{0,63}$/;
+const pppoeRateLimitPattern = /^[A-Za-z0-9./_-]{1,64}$/;
+app.post('/api/admin/pppoe/profiles', requireAdminToken, async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const rateLimit = typeof req.body?.rateLimit === 'string' ? req.body.rateLimit.trim() : '';
+    const localAddress = typeof req.body?.localAddress === 'string' ? req.body.localAddress.trim() : '';
+    const remoteAddress = typeof req.body?.remoteAddress === 'string' ? req.body.remoteAddress.trim() : '';
+    const onlyOne = typeof req.body?.onlyOne === 'string' ? req.body.onlyOne.trim() : 'default';
+    if (!pppoeProfileNamePattern.test(name)) return res.status(400).json({ success: false, message: 'Plan name must be 1–64 characters and start with a letter or number.' });
+    if (rateLimit && !pppoeRateLimitPattern.test(rateLimit)) return res.status(400).json({ success: false, message: 'Invalid rate limit format (example: 10M/10M).' });
+    if (localAddress && !isValidIpv4(localAddress)) return res.status(400).json({ success: false, message: 'Local address must be a valid IPv4 address or blank.' });
+    if (remoteAddress && !isValidIpv4(remoteAddress) && !pppoeProfileNamePattern.test(remoteAddress)) return res.status(400).json({ success: false, message: 'Remote address must be a valid IPv4 address, pool name, or blank.' });
+    if (!['default', 'yes', 'no'].includes(onlyOne)) return res.status(400).json({ success: false, message: 'Invalid single-session setting.' });
+    try {
+        const profiles = await operationRouter('/ppp/profile/print');
+        if (profiles.some(item => String(item.name || '') === name)) return res.status(409).json({ success: false, message: 'A PPP profile with that name already exists on this router.' });
+        const args = [`=name=${name}`, `=only-one=${onlyOne}`];
+        if (rateLimit) args.push(`=rate-limit=${rateLimit}`);
+        if (localAddress) args.push(`=local-address=${localAddress}`);
+        if (remoteAddress) args.push(`=remote-address=${remoteAddress}`);
+        await operationRouter('/ppp/profile/add', args);
+        return res.status(201).json({ success: true });
+    } catch (error) {
+        console.error('PPPoE profile creation failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `PPPoE plan creation failed on the selected MikroTik: ${error.message || error}` });
+    }
+});
+app.put('/api/admin/pppoe/profiles/:name', requireAdminToken, async (req, res) => {
+    const name = req.params.name;
+    if (!pppoeProfileNamePattern.test(name)) return res.status(400).json({ success: false, message: 'Invalid PPP plan name.' });
+    const rateLimit = typeof req.body?.rateLimit === 'string' ? req.body.rateLimit.trim() : '';
+    const localAddress = typeof req.body?.localAddress === 'string' ? req.body.localAddress.trim() : '';
+    const remoteAddress = typeof req.body?.remoteAddress === 'string' ? req.body.remoteAddress.trim() : '';
+    const onlyOne = typeof req.body?.onlyOne === 'string' ? req.body.onlyOne.trim() : 'default';
+    if (rateLimit && !pppoeRateLimitPattern.test(rateLimit)) return res.status(400).json({ success: false, message: 'Invalid rate limit format (example: 10M/10M).' });
+    if (localAddress && !isValidIpv4(localAddress)) return res.status(400).json({ success: false, message: 'Local address must be a valid IPv4 address or blank.' });
+    if (remoteAddress && !isValidIpv4(remoteAddress) && !pppoeProfileNamePattern.test(remoteAddress)) return res.status(400).json({ success: false, message: 'Remote address must be a valid IPv4 address, pool name, or blank.' });
+    if (!['default', 'yes', 'no'].includes(onlyOne)) return res.status(400).json({ success: false, message: 'Invalid single-session setting.' });
+    try {
+        const profiles = await operationRouter('/ppp/profile/print');
+        const profile = profiles.find(item => String(item.name || '') === name);
+        if (!profile) return res.status(404).json({ success: false, message: 'PPP plan not found on this router.' });
+        await operationRouter('/ppp/profile/set', [
+            `=numbers=${profile['.id']}`,
+            `=rate-limit=${rateLimit}`,
+            `=local-address=${localAddress}`,
+            `=remote-address=${remoteAddress}`,
+            `=only-one=${onlyOne}`
+        ]);
+        return res.json({ success: true });
+    } catch (error) {
+        console.error('PPPoE profile update failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `PPPoE plan update failed on the selected MikroTik: ${error.message || error}` });
+    }
+});
+app.delete('/api/admin/pppoe/profiles/:name', requireAdminToken, async (req, res) => {
+    const name = req.params.name;
+    if (!pppoeProfileNamePattern.test(name)) return res.status(400).json({ success: false, message: 'Invalid PPP plan name.' });
+    try {
+        const [profiles, secrets] = await Promise.all([
+            operationRouter('/ppp/profile/print'),
+            operationRouter('/ppp/secret/print')
+        ]);
+        const profile = profiles.find(item => String(item.name || '') === name);
+        if (!profile) return res.status(404).json({ success: false, message: 'PPP plan not found on this router.' });
+        const inUse = secrets.filter(secret => secret.service === 'pppoe' && String(secret.profile || '') === name);
+        if (inUse.length) return res.status(409).json({ success: false, message: `Cannot delete "${name}" while ${inUse.length} PPPoE account(s) are assigned to it.` });
+        await operationRouter('/ppp/profile/remove', [`=numbers=${profile['.id']}`]);
+        return res.json({ success: true });
+    } catch (error) {
+        console.error('PPPoE profile deletion failed:', error.message || error);
+        return res.status(502).json({ success: false, message: `PPPoE plan deletion failed on the selected MikroTik: ${error.message || error}` });
     }
 });
 

@@ -96,6 +96,7 @@ let dataUsage = null;
 let editingPlan = null;
 let editingUser = null;
 let editingPppoe = null;
+let editingPppoeProfile = null;
 let customerDetails = null;
 let bulkCreating = false;
 const pendingBulkVouchers = new Map();
@@ -1278,7 +1279,11 @@ function renderPppoe() {
       const profile = profiles.find(item => item.name === account.profile);
       return `<tr><td>${escapeText(account.username)}</td><td>${escapeText(account.profile || '—')}</td><td>${escapeText(account.remoteAddress || 'Profile default')}</td><td>${escapeText(profile?.rateLimit || 'Profile default')}</td><td><span class="pill ${account.disabled ? 'expired' : 'active'}">${account.disabled ? 'Disabled' : 'Enabled'}</span></td><td><span class="pill ${account.connected ? 'active' : 'expired'}">${account.connected ? 'Online' : 'Offline'}</span></td><td><div class="row-actions"><button class="icon-button small" data-action="edit-pppoe" data-id="${escapeText(account.username)}" title="Edit PPPoE account" ${pppoeBusy ? 'disabled' : ''}>${icon('Pencil', 16)}</button><button class="secondary-button" data-action="${account.disabled ? 'enable-pppoe' : 'disable-pppoe'}" data-id="${escapeText(account.username)}" ${pppoeBusy ? 'disabled' : ''}>${account.disabled ? 'Enable' : 'Disable'}</button><button class="icon-button small" data-action="delete-pppoe" data-id="${escapeText(account.username)}" title="Delete PPPoE account" ${pppoeBusy ? 'disabled' : ''}>${icon('Trash2', 16)}</button></div></td></tr>`;
     }).join('')}</tbody></table></div>` : '<div class="empty-state">No PPPoE household accounts are configured on this router.</div>'}</section>
-    <section class="panel"><h2>Router PPP profiles</h2><p>These are MikroTik PPP profiles, independent of the hotspot plan catalog.</p><div class="mini-plans">${profiles.map(profile => `<div class="mini-plan"><div><strong>${escapeText(profile.name)}</strong><small>${escapeText(profile.rateLimit || 'No rate limit')} · Local: ${escapeText(profile.localAddress || 'router default')} · Remote: ${escapeText(profile.remoteAddress || 'router default')}</small></div></div>`).join('')}</div></section>` : ''}`;
+    <section class="panel table-panel"><div class="panel-head"><div><p class="eyebrow">${profiles.length} PLANS</p><h2>Router PPPoE plans</h2><p>Create or edit MikroTik PPP profiles, change speeds, and see which users are on each plan.</p></div><button class="primary-button" data-action="new-pppoe-profile" ${pppoeBusy ? 'disabled' : ''}>${icon('Plus')} Add PPPoE plan</button></div>${profiles.length ? `<div class="table-scroll"><table><thead><tr><th>Plan name</th><th>Speed limit</th><th>Local / Remote IP</th><th>Single session</th><th>Users on plan</th><th>Actions</th></tr></thead><tbody>${profiles.map(profile => {
+      const planUsers = accounts.filter(account => account.profile === profile.name);
+      const userPreview = planUsers.length ? planUsers.map(u => escapeText(u.username)).join(', ') : 'None';
+      return `<tr><td><strong>${escapeText(profile.name)}</strong></td><td>${escapeText(profile.rateLimit || 'Unlimited')}</td><td>${escapeText(profile.localAddress || 'Default')} / ${escapeText(profile.remoteAddress || 'Default')}</td><td>${escapeText(profile.onlyOne || 'default')}</td><td><strong>${planUsers.length}</strong><br><small>${userPreview}</small></td><td><div class="row-actions"><button class="icon-button small" data-action="edit-pppoe-profile" data-id="${escapeText(profile.name)}" title="Edit PPPoE plan" ${pppoeBusy ? 'disabled' : ''}>${icon('Pencil', 16)}</button><button class="icon-button small" data-action="delete-pppoe-profile" data-id="${escapeText(profile.name)}" title="Delete PPPoE plan" ${pppoeBusy ? 'disabled' : ''}>${icon('Trash2', 16)}</button></div></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty-state">No PPPoE plans found on this router.</div>'}</section>` : ''}`;
 }
 async function loadPppoe() {
   if (!authenticated || selectedTown === 'all' || pppoeLoading) return;
@@ -1331,6 +1336,41 @@ async function handlePppoeAction(action, username) {
   if (action === 'close-pppoe') {
     editingPppoe = null;
     render();
+    return;
+  }
+  if (action === 'new-pppoe-profile') {
+    editingPppoeProfile = { name: '', rateLimit: '', localAddress: '', remoteAddress: '10.30.0.1', onlyOne: 'default', isNew: true };
+    render();
+    document.querySelector('#pppoe-profile-form [name="name"]')?.focus();
+    return;
+  }
+  if (action === 'edit-pppoe-profile') {
+    const profile = pppoeData?.profiles.find(item => item.name === username);
+    if (!profile) return;
+    editingPppoeProfile = { ...profile, isNew: false };
+    render();
+    document.querySelector('#pppoe-profile-form [name="rateLimit"]')?.focus();
+    return;
+  }
+  if (action === 'close-pppoe-profile') {
+    editingPppoeProfile = null;
+    render();
+    return;
+  }
+  if (action === 'delete-pppoe-profile') {
+    if (!confirm(`Delete PPPoE plan "${username}"?`)) return;
+    pppoeBusy = true;
+    pppoeError = '';
+    render();
+    try {
+      await apiRequest(`/api/admin/pppoe/profiles/${encodeURIComponent(username)}`, { method: 'DELETE' });
+      pppoeBusy = false;
+      await loadPppoe();
+    } catch (error) {
+      pppoeBusy = false;
+      pppoeError = error.message;
+      render();
+    }
     return;
   }
   if (action === 'dismiss-pppoe-credentials') {
@@ -1388,10 +1428,35 @@ async function savePppoe(event) {
     submit.disabled = false;
   }
 }
+async function savePppoeProfile(event) {
+  event.preventDefault();
+  if (pppoeBusy || !editingPppoeProfile) return;
+  const form = event.target;
+  const values = Object.fromEntries(new FormData(form));
+  const isEditing = !editingPppoeProfile.isNew;
+  const message = document.querySelector('#pppoe-profile-form-message');
+  const submit = form.querySelector('[type="submit"]');
+  pppoeBusy = true;
+  submit.disabled = true;
+  message.textContent = 'Saving PPPoE plan on the router…';
+  try {
+    const path = isEditing
+      ? `/api/admin/pppoe/profiles/${encodeURIComponent(editingPppoeProfile.name)}`
+      : '/api/admin/pppoe/profiles';
+    await apiRequest(path, { method: isEditing ? 'PUT' : 'POST', body: JSON.stringify(values) });
+    editingPppoeProfile = null;
+    pppoeBusy = false;
+    await loadPppoe();
+  } catch (error) {
+    pppoeBusy = false;
+    message.textContent = error.message;
+    submit.disabled = false;
+  }
+}
 document.addEventListener('click', event => {
   const target = event.target instanceof Element ? event.target : null;
   const actionButton = target?.closest('[data-action]');
-  const pppoeActions = ['refresh-pppoe', 'new-pppoe', 'edit-pppoe', 'close-pppoe', 'enable-pppoe', 'disable-pppoe', 'delete-pppoe', 'dismiss-pppoe-credentials'];
+  const pppoeActions = ['refresh-pppoe', 'new-pppoe', 'edit-pppoe', 'close-pppoe', 'enable-pppoe', 'disable-pppoe', 'delete-pppoe', 'dismiss-pppoe-credentials', 'new-pppoe-profile', 'edit-pppoe-profile', 'close-pppoe-profile', 'delete-pppoe-profile'];
   if (actionButton && pppoeActions.includes(actionButton.dataset.action)) {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -1407,6 +1472,12 @@ document.addEventListener('click', event => {
   }
 }, true);
 document.addEventListener('submit', event => {
+  if (event.target instanceof HTMLFormElement && event.target.id === 'pppoe-profile-form') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void savePppoeProfile(event);
+    return;
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'pppoe-form') {
     event.preventDefault();
     void savePppoe(event);
@@ -1581,6 +1652,10 @@ async function openCustomerDetails(id) {
   }
 }
 function renderModal() {
+  if (editingPppoeProfile) {
+    const editing = !editingPppoeProfile.isNew;
+    return `<div class="modal-backdrop"><form class="modal" id="pppoe-profile-form"><button type="button" class="close-button" data-action="close-pppoe-profile" aria-label="Close">×</button><p class="eyebrow">PPPoE PLAN</p><h2>${editing ? 'Edit PPPoE plan' : 'Create PPPoE plan'}</h2><label>Plan name<input name="name" value="${escapeText(editingPppoeProfile.name || '')}" required maxlength="64" ${editing ? 'readonly' : ''} placeholder="e.g. Home-10M" /></label><label>Speed / Rate limit (upload/download)<input name="rateLimit" value="${escapeText(editingPppoeProfile.rateLimit || '')}" maxlength="64" placeholder="e.g. 10M/10M (leave blank for unlimited)" /></label><div class="form-row"><label>Local IP (optional)<input name="localAddress" value="${escapeText(editingPppoeProfile.localAddress || '')}" placeholder="e.g. 10.30.0.1" /></label><label>Remote IP or Pool (optional)<input name="remoteAddress" value="${escapeText(editingPppoeProfile.remoteAddress || '')}" placeholder="e.g. 10.30.0.1 or pppoe-pool" /></label></div><label>Single session per user<select name="onlyOne"><option value="default" ${editingPppoeProfile.onlyOne === 'default' ? 'selected' : ''}>Router default</option><option value="yes" ${editingPppoeProfile.onlyOne === 'yes' ? 'selected' : ''}>Yes (1 device at a time)</option><option value="no" ${editingPppoeProfile.onlyOne === 'no' ? 'selected' : ''}>No (allow multiple)</option></select></label><p id="pppoe-profile-form-message" role="status" aria-live="polite"></p><button class="primary-button full-button" type="submit" ${pppoeBusy ? 'disabled' : ''}>${pppoeBusy ? 'Saving…' : editing ? 'Save plan' : 'Create plan'}</button></form></div>`;
+  }
   if (editingPppoe) {
     const editing = Boolean(editingPppoe.username);
     const profiles = pppoeData?.profiles || [];
