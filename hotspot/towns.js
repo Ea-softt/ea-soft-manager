@@ -63,6 +63,98 @@ function createMultiTownApp({ env = process.env, createTownApp, authInstaller = 
     const backupJson = express.json({ limit: '32mb' });
     app.use((req, res, next) => (req.path === '/api/admin/backup/preview' ? backupJson : normalJson)(req, res, next));
     const requireAdmin = authInstaller(app, { env });
+    const tenantApps = new Map();
+    function getTenantApp(tenantId) {
+        if (!tenantApps.has(tenantId)) {
+            const tenantDir = path.join(__dirname, 'data', 'tenants', tenantId);
+            fs.mkdirSync(tenantDir, { recursive: true });
+            const tenantTownsFile = path.join(tenantDir, 'towns.json');
+            if (!fs.existsSync(tenantTownsFile)) {
+                fs.writeFileSync(tenantTownsFile, JSON.stringify({ towns: [] }));
+            }
+            const tenantConfigFile = path.join(tenantDir, 'config.json');
+            const savedTenantConfig = fs.existsSync(tenantConfigFile) ? JSON.parse(fs.readFileSync(tenantConfigFile, 'utf8')) : {};
+            const tenantEnv = {
+                ...env,
+                BUSINESS_NAME: savedTenantConfig.businessName || '',
+                MIKROTIK_HOST: savedTenantConfig.mikrotikHost || '',
+                MIKROTIK_PORT: String(savedTenantConfig.mikrotikPort || '8728'),
+                MIKROTIK_USER: savedTenantConfig.mikrotikUser || '',
+                MIKROTIK_PASS: savedTenantConfig.mikrotikPassword || '',
+                MIKROTIK_PASSWORD: savedTenantConfig.mikrotikPassword || '',
+                SMS_PROVIDER: savedTenantConfig.smsProvider || '',
+                SMS_API_KEY: savedTenantConfig.smsApiKey || '',
+                SMS_SENDER_ID: savedTenantConfig.smsSenderId || '',
+                PAYSTACK_SECRET_KEY: savedTenantConfig.paystackSecretKey || '',
+                PAYSTACK_PUBLIC_KEY: savedTenantConfig.paystackPublicKey || '',
+                TOWNS_FILE: tenantTownsFile,
+                DATA_DIR: tenantDir,
+                MANAGER_DATA_FILE: path.join(tenantDir, 'manager-data.json'),
+                VOUCHER_AUTH_MODE: 'local'
+            };
+            const tenantManager = createMultiTownApp({
+                env: tenantEnv,
+                createTownApp,
+                authInstaller: () => requireAdmin,
+                requestRestart
+            });
+            tenantApps.set(tenantId, tenantManager);
+        }
+        return tenantApps.get(tenantId).app;
+    }
+    app.get('/api/public/branding', (_req, res) => {
+        res.json({ businessName: env.BUSINESS_NAME || 'EA-Soft Hotspot' });
+    });
+    app.get('/api/admin/tenant/config', requireAdmin, (req, res) => {
+        const cfgDir = req.staff?.tenantId ? path.join(__dirname, 'data', 'tenants', req.staff.tenantId) : path.join(__dirname, 'data');
+        const cfgFile = path.join(cfgDir, 'config.json');
+        const cfg = fs.existsSync(cfgFile) ? JSON.parse(fs.readFileSync(cfgFile, 'utf8')) : {};
+        res.json({
+            success: true,
+            config: {
+                businessName: cfg.businessName || req.staff?.businessName || '',
+                mikrotikHost: cfg.mikrotikHost || '',
+                mikrotikPort: cfg.mikrotikPort || '8728',
+                mikrotikUser: cfg.mikrotikUser || '',
+                mikrotikPassword: cfg.mikrotikPassword ? '••••••••' : '',
+                smsProvider: cfg.smsProvider || '',
+                smsApiKey: cfg.smsApiKey ? '••••••••' : '',
+                smsSenderId: cfg.smsSenderId || '',
+                paystackPublicKey: cfg.paystackPublicKey || '',
+                paystackSecretKey: cfg.paystackSecretKey ? '••••••••' : ''
+            }
+        });
+    });
+    app.put('/api/admin/tenant/config', requireAdmin, (req, res) => {
+        const cfgDir = req.staff?.tenantId ? path.join(__dirname, 'data', 'tenants', req.staff.tenantId) : path.join(__dirname, 'data');
+        fs.mkdirSync(cfgDir, { recursive: true });
+        const cfgFile = path.join(cfgDir, 'config.json');
+        const prev = fs.existsSync(cfgFile) ? JSON.parse(fs.readFileSync(cfgFile, 'utf8')) : {};
+        const body = req.body || {};
+        const next = {
+            businessName: String(body.businessName ?? prev.businessName ?? '').trim().slice(0, 120),
+            mikrotikHost: String(body.mikrotikHost ?? prev.mikrotikHost ?? '').trim().slice(0, 253),
+            mikrotikPort: String(body.mikrotikPort ?? prev.mikrotikPort ?? '8728').trim().slice(0, 10),
+            mikrotikUser: String(body.mikrotikUser ?? prev.mikrotikUser ?? '').trim().slice(0, 128),
+            mikrotikPassword: body.mikrotikPassword && body.mikrotikPassword !== '••••••••' ? String(body.mikrotikPassword) : (prev.mikrotikPassword || ''),
+            smsProvider: String(body.smsProvider ?? prev.smsProvider ?? '').trim().slice(0, 64),
+            smsApiKey: body.smsApiKey && body.smsApiKey !== '••••••••' ? String(body.smsApiKey).trim() : (prev.smsApiKey || ''),
+            smsSenderId: String(body.smsSenderId ?? prev.smsSenderId ?? '').trim().slice(0, 32),
+            paystackPublicKey: String(body.paystackPublicKey ?? prev.paystackPublicKey ?? '').trim().slice(0, 128),
+            paystackSecretKey: body.paystackSecretKey && body.paystackSecretKey !== '••••••••' ? String(body.paystackSecretKey).trim() : (prev.paystackSecretKey || '')
+        };
+        fs.writeFileSync(cfgFile, JSON.stringify(next, null, 2), { mode: 0o600 });
+        if (req.staff?.tenantId) tenantApps.delete(req.staff.tenantId);
+        res.json({ success: true });
+    });
+    app.use((req, res, next) => {
+        if (req.path.startsWith('/api/admin/superuser') || req.path.startsWith('/api/admin/tenant/config') || req.path === '/api/admin/session' || req.path === '/api/admin/restart') return next();
+        if (!req.path.startsWith('/api/towns') && !req.path.startsWith('/api/admin')) return next();
+        requireAdmin.requireSession(req, res, () => {
+            if (req.staff?.tenantId) return getTenantApp(req.staff.tenantId)(req, res, next);
+            return next();
+        });
+    });
     let restartPending = false;
     app.post('/api/admin/restart', requireAdmin, (_req, res) => {
         res.set('Cache-Control', 'no-store');

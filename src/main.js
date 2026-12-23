@@ -63,6 +63,9 @@ let superuserLoading = false;
 let superuserError = '';
 let superuserBusy = false;
 let editingTenant = null;
+let tenantConfig = null;
+let tenantConfigLoading = false;
+let tenantConfigMessage = '';
 let accountRole = 'manager';
 let staffRecords = [];
 let agentLedger = { sales: [], payments: [], amountDue: 0 };
@@ -1559,6 +1562,17 @@ document.addEventListener('click', event => {
   }
 }, true);
 document.addEventListener('submit', event => {
+  if (event.target instanceof HTMLFormElement && event.target.id === 'tenant-config-form') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const values = Object.fromEntries(new FormData(event.target));
+    tenantConfigMessage = 'Saving settings…';
+    render();
+    void apiRequest('/api/admin/tenant/config', { method: 'PUT', body: JSON.stringify(values) })
+      .then(() => { tenantConfig = values; tenantConfigMessage = 'Business, MikroTik, SMS & Paystack settings saved.'; render(); })
+      .catch(err => { tenantConfigMessage = err.message; render(); });
+    return;
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'tenant-form') {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -1582,7 +1596,25 @@ function userTable(users, full = false) {
 }
 function planMini(plan) { return `<div class="mini-plan"><span class="plan-color ${plan.color}"></span><div><strong>${plan.name}</strong><small>${plan.dataLimit} GB · ${plan.duration} ${plan.period}</small></div><b>${money(plan.price)}</b></div>`; }
 function renderPlans() { return `<div class="heading-row"><div><p class="eyebrow">PRODUCT CATALOG</p><h1>Plans & pricing</h1><p class="subhead">Change price, data limit, and time limit without touching the hotspot portal.</p></div><button class="primary-button" data-action="new-plan">${icon('Plus')} Add plan</button></div><div class="plan-grid">${state.plans.map((plan) => `<article class="plan-card ${plan.color}"><div class="plan-card-top"><span class="plan-color"></span><div class="row-actions"><button class="icon-button small" data-action="edit-plan" data-id="${plan.id}" title="Edit plan">${icon('Pencil', 16)}</button><button class="icon-button small" data-action="delete-plan" data-id="${plan.id}" title="Delete plan">${icon('Trash2', 16)}</button></div></div><h2>${plan.name}</h2><p class="plan-price">${money(plan.price)}</p><div class="plan-meta"><span>${icon('Database', 15)} ${plan.dataLimit} GB</span><span>${icon('Clock3', 15)} ${plan.duration} ${plan.period}</span><span>Shared: ${plan.sharedUsers || 1}</span><span>${plan.rateLimit || 'No rate limit'}</span></div></article>`).join('')}</div>`; }
-function renderSettings() { return renderAccountSettings() + renderTownSettings(); }
+function renderSettings() { return renderAccountSettings() + renderTenantConfig() + renderTownSettings(); }
+function renderTenantConfig() {
+  if (!tenantConfig && !tenantConfigLoading && hasRemoteApi()) {
+    tenantConfigLoading = true;
+    apiRequest('/api/admin/tenant/config').then(res => { tenantConfig = res.config || {}; }).catch(() => { tenantConfig = {}; }).finally(() => { tenantConfigLoading = false; if (activeView === 'settings') render(); });
+  }
+  const c = tenantConfig || {};
+  return `<section class="panel settings-panel"><h2>Business, MikroTik, SMS &amp; Paystack</h2><p>Configure your hotspot business name (shown on the captive login page), MikroTik router, SMS gateway, and Paystack keys.</p>
+    <form id="tenant-config-form" autocomplete="off">
+      <label>Business name (captive login page)<input name="businessName" value="${escapeText(c.businessName || '')}" maxlength="120" placeholder="e.g. FastNet WiFi" /></label>
+      <div class="form-row"><label>MIKROTIK_HOST<input name="mikrotikHost" value="${escapeText(c.mikrotikHost || '')}" placeholder="e.g. 10.200.0.2" /></label><label>MIKROTIK_PORT<input name="mikrotikPort" value="${escapeText(c.mikrotikPort || '8728')}" placeholder="8728" /></label></div>
+      <div class="form-row"><label>MIKROTIK_USER<input name="mikrotikUser" value="${escapeText(c.mikrotikUser || '')}" placeholder="admin" /></label><label>MIKROTIK_PASS / PASSWORD<input name="mikrotikPassword" type="password" value="${escapeText(c.mikrotikPassword || '')}" placeholder="Router password" /></label></div>
+      <div class="form-row"><label>SMS Provider<input name="smsProvider" value="${escapeText(c.smsProvider || '')}" placeholder="e.g. arkesel / mnotify / hubtel" /></label><label>SMS Sender ID<input name="smsSenderId" value="${escapeText(c.smsSenderId || '')}" placeholder="e.g. FastNet" /></label></div>
+      <label>SMS API Key<input name="smsApiKey" type="password" value="${escapeText(c.smsApiKey || '')}" placeholder="SMS API key" /></label>
+      <div class="form-row"><label>Paystack Public Key<input name="paystackPublicKey" value="${escapeText(c.paystackPublicKey || '')}" placeholder="pk_live_..." /></label><label>Paystack Secret Key<input name="paystackSecretKey" type="password" value="${escapeText(c.paystackSecretKey || '')}" placeholder="sk_live_..." /></label></div>
+      <button class="primary-button" type="submit">Save business &amp; router settings</button>
+      <p role="status" aria-live="polite">${escapeText(tenantConfigMessage)}</p>
+    </form></section>`;
+}
 function renderTownSettings() {
   const heading = '<h2>Towns &amp; MikroTik routers</h2><p>Add each town and its router connection here. Use the router’s VPN/private address reachable from your server.</p>';
   if (!townSettings) return `<section class="panel settings-panel town-settings">${heading}<p role="status">${escapeText(townSettingsError || 'Loading towns…')}</p>${townSettingsError ? '<button class="secondary-button" id="retry-town-settings">Retry</button>' : ''}</section>`;
