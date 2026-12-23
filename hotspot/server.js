@@ -1601,7 +1601,7 @@ app.post('/api/admin/vouchers', requireAdminToken, async (req, res) => {
 
 
 
-app.put('/api/admin/vouchers/:id', requireAdminToken, (req, res) => {
+app.put('/api/admin/vouchers/:id', requireAdminToken, async (req, res) => {
     const data = readManagerData();
     const voucher = data.vouchers.find((item) => item.id === req.params.id);
     if (!voucher) {
@@ -1613,8 +1613,45 @@ app.put('/api/admin/vouchers/:id', requireAdminToken, (req, res) => {
         return res.status(400).json({ success: false, message: 'Amount must be a non-negative number.' });
     }
 
+    const nextPlanId = typeof req.body?.planId === 'string' ? req.body.planId.trim() : '';
+    const reactivate = req.body?.reactivate === true || req.body?.reactivate === 'true';
+    const planChanged = Boolean(nextPlanId && nextPlanId !== voucher.planId);
+    const plan = data.plans.find((item) => item.id === (nextPlanId || voucher.planId));
+    if (nextPlanId && !plan) {
+        return res.status(400).json({ success: false, message: 'Selected plan not found.' });
+    }
+
     voucher.phone = String(req.body?.phone || '').trim();
     voucher.amount = amount;
+    if (planChanged && plan) {
+        voucher.planId = plan.id;
+        voucher.dataLimit = plan.dataLimit;
+    }
+    if (reactivate) {
+        voucher.status = 'active';
+        voucher.suspended = false;
+        voucher.activatedAt = null;
+        voucher.expiresAt = null;
+        voucher.hasLoggedIn = false;
+        voucher.dataConsumedBytes = 0;
+    }
+
+    if ((planChanged || reactivate) && plan) {
+        const profile = plan.mikrotikProfile || plan.name;
+        const quotaBytes = Math.round(Number(plan.dataLimit || 0) * 1024 * 1024 * 1024);
+        try {
+            if (sharedVouchers) {
+                await sharedVouchers.revoke(voucher.username).catch(() => {});
+            } else {
+                await deleteMikroTikUser(voucher.username).catch(() => {});
+                await createMikroTikUser(voucher.username, voucher.password, profile, quotaBytes);
+            }
+        } catch (error) {
+            console.error('Voucher update on router failed:', error.message || error);
+            return res.status(502).json({ success: false, message: `Could not update voucher on router: ${error.message || error}` });
+        }
+    }
+
     writeManagerData(data, voucher);
     return res.json({ success: true, user: voucher, sales: data.sales });
 });
