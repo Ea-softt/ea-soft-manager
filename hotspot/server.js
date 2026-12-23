@@ -1591,7 +1591,8 @@ app.post('/api/admin/vouchers', requireAdminToken, async (req, res) => {
 
         if (imported) data.vouchers = data.vouchers.filter(v => v.id !== imported.id);
         data.vouchers.unshift(voucher);
-        writeManagerData(data, voucher);
+        if (reactivate) writeManagerData(data, null, [voucher.id]);
+    writeManagerData(data, voucher);
         return res.status(201).json({ success: true, user: voucher, sales: data.sales });
     } catch (error) {
         console.error(error);
@@ -1623,22 +1624,42 @@ app.put('/api/admin/vouchers/:id', requireAdminToken, async (req, res) => {
 
     voucher.phone = String(req.body?.phone || '').trim();
     voucher.amount = amount;
+    if (typeof req.body?.password === 'string' && req.body.password.trim()) {
+        voucher.password = req.body.password.trim();
+    }
     if (planChanged && plan) {
         voucher.planId = plan.id;
         voucher.dataLimit = plan.dataLimit;
     }
     if (reactivate) {
-        voucher.status = 'active';
-        voucher.suspended = false;
-        voucher.activatedAt = null;
-        voucher.expiresAt = null;
-        voucher.hasLoggedIn = false;
-        voucher.dataConsumedBytes = 0;
+        const freshVoucher = {
+            id: voucher.id,
+            username: voucher.username,
+            password: voucher.password,
+            phone: voucher.phone,
+            planId: voucher.planId,
+            amount: voucher.amount,
+            dataLimit: plan ? plan.dataLimit : voucher.dataLimit,
+            createdAt: Date.now(),
+            activatedAt: null,
+            expiresAt: null,
+            hasLoggedIn: false,
+            dataConsumedBytes: 0,
+            status: 'active',
+            suspended: false
+        };
+        const idx = data.vouchers.findIndex((item) => item.id === voucher.id);
+        if (idx !== -1) data.vouchers[idx] = freshVoucher;
+        Object.keys(voucher).forEach((key) => { if (!(key in freshVoucher)) delete voucher[key]; });
+        Object.assign(voucher, freshVoucher);
     }
 
     if ((planChanged || reactivate) && plan) {
-        const profile = plan.mikrotikProfile || plan.name;
-        const quotaBytes = Math.round(Number(plan.dataLimit || 0) * 1024 * 1024 * 1024);
+        const profile = profileNameForPlan(plan);
+        const quotaBytes = chooseQuotaBytes(plan.name) || Math.round(Number(plan.dataLimit || 0) * 1024 * 1024 * 1024);
+        if (!profile) {
+            return res.status(400).json({ success: false, message: `No MikroTik profile mapping exists for ${plan.name}.` });
+        }
         try {
             if (sharedVouchers) {
                 await sharedVouchers.revoke(voucher.username).catch(() => {});
@@ -1652,6 +1673,7 @@ app.put('/api/admin/vouchers/:id', requireAdminToken, async (req, res) => {
         }
     }
 
+    if (reactivate) writeManagerData(data, null, [voucher.id]);
     writeManagerData(data, voucher);
     return res.json({ success: true, user: voucher, sales: data.sales });
 });
