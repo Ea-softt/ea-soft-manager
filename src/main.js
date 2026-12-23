@@ -57,6 +57,12 @@ let financeAvailable = false;
 let hasLoadedState = false;
 let syncError = '';
 let accountEmail = '';
+let isSuperuser = false;
+let superuserTenants = null;
+let superuserLoading = false;
+let superuserError = '';
+let superuserBusy = false;
+let editingTenant = null;
 let accountRole = 'manager';
 let staffRecords = [];
 let agentLedger = { sales: [], payments: [], amountDue: 0 };
@@ -158,6 +164,12 @@ function signOut() {
   hasLoadedState = false;
   syncError = '';
   accountEmail = '';
+  isSuperuser = false;
+  superuserTenants = null;
+  superuserLoading = false;
+  superuserError = '';
+  superuserBusy = false;
+  editingTenant = null;
   accountRole = 'manager';
   staffTab = 'register';
   backupPreview = null;
@@ -225,6 +237,7 @@ function renderLogin() {
         state.settings.adminToken = result.token;
         accountEmail = result.email;
         accountRole = result.role || 'manager';
+        isSuperuser = Boolean(result.isSuperuser);
         authenticated = true;
         recoveryEmail = '';
         persist();
@@ -263,6 +276,7 @@ async function refreshBiometricControls(form) {
         state.settings.adminToken = result.token;
         accountEmail = result.email;
         accountRole = result.role || 'manager';
+        isSuperuser = Boolean(result.isSuperuser);
         authenticated = true;
         persist();
         render();
@@ -464,6 +478,7 @@ function render() {
           ${navItem('notes', 'Pencil', 'Troubleshooting notes')}
           ${navItem('network', 'Wifi', 'Network monitor')}
           ${navItem('settings', 'Settings', 'Settings')}
+          ${isSuperuser ? navItem('superuser', 'Users', 'Superuser') : ''}
           ${navItem('backup', 'Download', 'Backup & restore')}
         </nav>
         <div class="sidebar-foot"><span class="status-dot"></span> ${sharedVoucherMode ? 'Vouchers valid in all towns' : 'Admin workspace'}</div>
@@ -1081,6 +1096,7 @@ function navItem(view, iconName, label) { return `<button class="nav-item ${acti
 function renderView(stats) {
   if (activeView === 'notes') return renderTroubleshootingNotes({ workspace: state.settings.apiUrl, account: accountEmail, escapeText });
   if (activeView === 'network') return renderNetwork();
+  if (activeView === 'superuser') return renderSuperuser();
   if (activeView === 'pppoe') return renderPppoe();
   if (activeView === 'operations') return selectedTown === 'all' ? '<section class="panel"><h1>Business operations</h1><p>Select a town to troubleshoot customers, review payments and manage expenses.</p></section>' : renderOperations();
   if (activeView === 'backup') return renderBackup();
@@ -1453,9 +1469,80 @@ async function savePppoeProfile(event) {
     submit.disabled = false;
   }
 }
+function renderSuperuser() {
+  if (!isSuperuser) return '<section class="panel"><h1>Superuser</h1><p>Superuser access is required.</p></section>';
+  if (!superuserTenants && !superuserLoading && !superuserError) queueMicrotask(() => void loadSuperuserTenants());
+  const list = superuserTenants || [];
+  const activeCount = list.filter(t => !t.suspended).length;
+  const suspendedCount = list.filter(t => t.suspended).length;
+  const totalRevenue = list.reduce((sum, t) => sum + Number(t.revenue || 0), 0);
+  return `<div class="heading-row"><div><p class="eyebrow">PLATFORM CONTROL</p><h1>Superuser Portal</h1><p class="subhead">Create, monitor, suspend, and manage all hotspot business admins.</p></div><div class="row-actions"><button class="secondary-button" data-action="refresh-superuser" ${superuserLoading || superuserBusy ? 'disabled' : ''}>${superuserLoading ? 'Refreshing…' : 'Refresh'}</button><button class="primary-button" data-action="new-tenant" ${superuserBusy ? 'disabled' : ''}>${icon('Plus')} Add Admin</button></div></div>
+    <div class="stat-grid"><div class="stat-card sky"><span class="stat-icon">${icon('Users')}</span><p>Total Admins</p><strong>${list.length}</strong><small>Registered businesses</small></div><div class="stat-card mint"><span class="stat-icon">${icon('CheckCircle2')}</span><p>Active Admins</p><strong>${activeCount}</strong><small>Running normally</small></div><div class="stat-card coral"><span class="stat-icon">${icon('AlertTriangle')}</span><p>Suspended</p><strong>${suspendedCount}</strong><small>Access paused</small></div><div class="stat-card sun"><span class="stat-icon">${icon('Database')}</span><p>Platform Revenue</p><strong>${money(totalRevenue)}</strong><small>Across all admins</small></div></div>
+    ${superuserError ? `<section class="panel" role="alert">${escapeText(superuserError)} <button class="secondary-button" data-action="refresh-superuser">Retry</button></section>` : ''}
+    ${superuserLoading && !superuserTenants ? '<section class="panel loading-panel"><div class="loading-spinner" aria-hidden="true"></div><div class="loading-bar" aria-hidden="true"></div><p>Loading admin portals…</p></section>' : ''}
+    ${superuserTenants ? `<section class="panel table-panel"><div class="panel-head"><div><p class="eyebrow">${list.length} ADMINS</p><h2>Hotspot Business Admins</h2></div></div>${list.length ? `<div class="table-scroll"><table><thead><tr><th>Business</th><th>Admin</th><th>Email</th><th>Towns</th><th>Vouchers</th><th>Revenue</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead><tbody>${list.map(t => `<tr><td><strong>${escapeText(t.businessName)}</strong></td><td>${escapeText(t.name)}</td><td>${escapeText(t.email)}</td><td>${t.townCount}</td><td>${t.voucherCount}</td><td>${money(t.revenue)}</td><td><span class="pill ${t.suspended ? 'expired' : 'active'}">${t.suspended ? 'Suspended' : 'Active'}</span></td><td>${t.lastLoginAt ? escapeText(formatDate(t.lastLoginAt)) : 'Never'}</td><td><div class="row-actions"><button class="secondary-button" data-action="${t.suspended ? 'activate-tenant' : 'suspend-tenant'}" data-id="${escapeText(t.id)}" ${superuserBusy ? 'disabled' : ''}>${t.suspended ? 'Activate' : 'Suspend'}</button><button class="icon-button small" data-action="delete-tenant" data-id="${escapeText(t.id)}" title="Delete admin" ${superuserBusy ? 'disabled' : ''}>${icon('Trash2', 16)}</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No hotspot business admins created yet. Click Add Admin to onboard your first admin.</div>'}</section>` : ''}`;
+}
+async function loadSuperuserTenants() {
+  if (!authenticated || !isSuperuser || superuserLoading) return;
+  superuserLoading = true;
+  superuserError = '';
+  render();
+  try {
+    const result = await apiRequest('/api/admin/superuser/tenants');
+    superuserTenants = result.tenants || [];
+  } catch (error) {
+    superuserError = error.message;
+  } finally {
+    superuserLoading = false;
+    if (activeView === 'superuser') render();
+  }
+}
+async function handleSuperuserAction(action, id) {
+  if (action === 'refresh-superuser') { await loadSuperuserTenants(); return; }
+  if (action === 'new-tenant') { editingTenant = { name: '', businessName: '', email: '', password: '' }; render(); return; }
+  if (action === 'close-tenant') { editingTenant = null; render(); return; }
+  if (action === 'delete-tenant' && !confirm('Delete this admin account?')) return;
+  superuserBusy = true;
+  superuserError = '';
+  render();
+  try {
+    if (action === 'delete-tenant') await apiRequest(`/api/admin/superuser/tenants/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    else await apiRequest(`/api/admin/superuser/tenants/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ suspended: action === 'suspend-tenant' }) });
+    superuserBusy = false;
+    await loadSuperuserTenants();
+  } catch (error) {
+    superuserBusy = false;
+    superuserError = error.message;
+    render();
+  }
+}
+async function saveTenant(event) {
+  event.preventDefault();
+  if (superuserBusy) return;
+  const values = Object.fromEntries(new FormData(event.target));
+  const message = document.querySelector('#tenant-form-message');
+  superuserBusy = true;
+  message.textContent = 'Creating admin portal…';
+  try {
+    await apiRequest('/api/admin/superuser/tenants', { method: 'POST', body: JSON.stringify(values) });
+    editingTenant = null;
+    superuserBusy = false;
+    await loadSuperuserTenants();
+  } catch (error) {
+    superuserBusy = false;
+    message.textContent = error.message;
+  }
+}
 document.addEventListener('click', event => {
   const target = event.target instanceof Element ? event.target : null;
   const actionButton = target?.closest('[data-action]');
+  const superuserActions = ['refresh-superuser', 'new-tenant', 'close-tenant', 'suspend-tenant', 'activate-tenant', 'delete-tenant'];
+  if (actionButton && superuserActions.includes(actionButton.dataset.action)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void handleSuperuserAction(actionButton.dataset.action, actionButton.dataset.id);
+    return;
+  }
   const pppoeActions = ['refresh-pppoe', 'new-pppoe', 'edit-pppoe', 'close-pppoe', 'enable-pppoe', 'disable-pppoe', 'delete-pppoe', 'dismiss-pppoe-credentials', 'new-pppoe-profile', 'edit-pppoe-profile', 'close-pppoe-profile', 'delete-pppoe-profile'];
   if (actionButton && pppoeActions.includes(actionButton.dataset.action)) {
     event.preventDefault();
@@ -1472,6 +1559,12 @@ document.addEventListener('click', event => {
   }
 }, true);
 document.addEventListener('submit', event => {
+  if (event.target instanceof HTMLFormElement && event.target.id === 'tenant-form') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void saveTenant(event);
+    return;
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'pppoe-profile-form') {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -1652,6 +1745,9 @@ async function openCustomerDetails(id) {
   }
 }
 function renderModal() {
+  if (editingTenant) {
+    return `<div class="modal-backdrop"><form class="modal" id="tenant-form"><button type="button" class="close-button" data-action="close-tenant" aria-label="Close">×</button><p class="eyebrow">NEW HOTSPOT ADMIN</p><h2>Create Admin Portal</h2><label>Business name<input name="businessName" required maxlength="120" placeholder="e.g. Kumasi FastNet" /></label><label>Admin full name<input name="name" required maxlength="100" placeholder="e.g. Kwame Mensah" /></label><label>Admin email<input name="email" type="email" required maxlength="254" placeholder="admin@example.com" /></label><label>Password (12+ characters)<input name="password" type="password" required minlength="12" maxlength="256" placeholder="Minimum 12 characters" /></label><p id="tenant-form-message" role="status" aria-live="polite"></p><button class="primary-button full-button" type="submit" ${superuserBusy ? 'disabled' : ''}>${superuserBusy ? 'Creating…' : 'Create Admin'}</button></form></div>`;
+  }
   if (editingPppoeProfile) {
     const editing = !editingPppoeProfile.isNew;
     return `<div class="modal-backdrop"><form class="modal" id="pppoe-profile-form"><button type="button" class="close-button" data-action="close-pppoe-profile" aria-label="Close">×</button><p class="eyebrow">PPPoE PLAN</p><h2>${editing ? 'Edit PPPoE plan' : 'Create PPPoE plan'}</h2><label>Plan name<input name="name" value="${escapeText(editingPppoeProfile.name || '')}" required maxlength="64" ${editing ? 'readonly' : ''} placeholder="e.g. Home-10M" /></label><label>Speed / Rate limit (upload/download)<input name="rateLimit" value="${escapeText(editingPppoeProfile.rateLimit || '')}" maxlength="64" placeholder="e.g. 10M/10M (leave blank for unlimited)" /></label><div class="form-row"><label>Local IP (optional)<input name="localAddress" value="${escapeText(editingPppoeProfile.localAddress || '')}" placeholder="e.g. 10.30.0.1" /></label><label>Remote IP or Pool (optional)<input name="remoteAddress" value="${escapeText(editingPppoeProfile.remoteAddress || '')}" placeholder="e.g. 10.30.0.1 or pppoe-pool" /></label></div><label>Single session per user<select name="onlyOne"><option value="default" ${editingPppoeProfile.onlyOne === 'default' ? 'selected' : ''}>Router default</option><option value="yes" ${editingPppoeProfile.onlyOne === 'yes' ? 'selected' : ''}>Yes (1 device at a time)</option><option value="no" ${editingPppoeProfile.onlyOne === 'no' ? 'selected' : ''}>No (allow multiple)</option></select></label><p id="pppoe-profile-form-message" role="status" aria-live="polite"></p><button class="primary-button full-button" type="submit" ${pppoeBusy ? 'disabled' : ''}>${pppoeBusy ? 'Saving…' : editing ? 'Save plan' : 'Create plan'}</button></form></div>`;

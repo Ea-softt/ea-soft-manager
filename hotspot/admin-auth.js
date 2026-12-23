@@ -74,7 +74,20 @@ function installAdminAuth(app, { env = process.env, file = env.ADMIN_ACCOUNT_FIL
         fs.renameSync(staffFile + '.tmp', staffFile);
         staff = next;
     }
-    const publicUser = ({ id, name, email, role }) => ({ id, name, email, role });
+    const publicUser = ({ id, name, email, role, isSuperuser, tenantId, businessName }) => ({
+        id, name, email, role,
+        isSuperuser: Boolean(isSuperuser),
+        tenantId: tenantId || null,
+        businessName: businessName || ''
+    });
+    const tenantsFile = file + '.tenants.json';
+    let tenants = fs.existsSync(tenantsFile) ? JSON.parse(fs.readFileSync(tenantsFile, 'utf8')) : [];
+    function saveTenants(next = tenants) {
+        fs.mkdirSync(path.dirname(tenantsFile), { recursive: true });
+        fs.writeFileSync(tenantsFile + '.tmp', JSON.stringify(next), { mode: 0o600 });
+        fs.renameSync(tenantsFile + '.tmp', tenantsFile);
+        tenants = next;
+    }
     const sessions = new Map();
     const limits = new Map();
     let reset = null;
@@ -146,12 +159,115 @@ function installAdminAuth(app, { env = process.env, file = env.ADMIN_ACCOUNT_FIL
         saveStaff();
         res.status(201).json({ success: true, user: publicUser(user) });
     });
+    function requireSuperuser(req, res, next) {
+        requireAdmin(req, res, () => {
+            if (!req.staff?.isSuperuser) return res.status(403).json({ message: 'Superuser access required.' });
+            next();
+        });
+    }
+    app.get('/api/admin/superuser/tenants', requireSuperuser, (_req, res) => {
+        const dataRoot = path.dirname(file);
+        const list = tenants.map((t) => {
+            const tenantDir = path.join(dataRoot, 'tenants', t.id);
+            let townCount = 0;
+            let voucherCount = 0;
+            let revenue = 0;
+            try {
+                const townsPath = path.join(tenantDir, 'towns.json');
+                if (fs.existsSync(townsPath)) {
+                    const parsed = JSON.parse(fs.readFileSync(townsPath, 'utf8'));
+                    if (Array.isArray(parsed?.towns)) townCount = parsed.towns.length;
+                }
+                const mgrPath = path.join(tenantDir, 'manager-data.json');
+                if (fs.existsSync(mgrPath)) {
+                    const mgr = JSON.parse(fs.readFileSync(mgrPath, 'utf8'));
+                    if (Array.isArray(mgr?.vouchers)) voucherCount = mgr.vouchers.length;
+                    if (Array.isArray(mgr?.sales)) revenue = mgr.sales.filter(s => !s.reportDeletedAt).reduce((sum, s) => sum + Number(s.amount || 0), 0);
+                }
+            } catch {}
+            return {
+                id: t.id,
+                name: t.name,
+                businessName: t.businessName || '',
+                email: t.email,
+                suspended: Boolean(t.suspended),
+                createdAt: t.createdAt || null,
+                lastLoginAt: t.lastLoginAt || null,
+                townCount,
+                voucherCount,
+                revenue
+            };
+        });
+        res.json({ success: true, tenants: list });
+    });
+    app.post('/api/admin/superuser/tenants', requireSuperuser, (req, res) => {
+        const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+        const businessName = typeof req.body?.businessName === 'string' ? req.body.businessName.trim() : '';
+        const email = emailOf(req.body?.email);
+        const password = req.body?.password;
+        if (!name || name.length > 100 || !businessName || businessName.length > 120 || !validEmail(email) || !validPassword(password)) {
+            return res.status(400).json({ message: 'Enter admin name, business name, valid email, and password of 12–256 characters.' });
+        }
+        if (email === account?.email || staff.some(u => u.email === email) || tenants.some(t => t.email === email)) {
+            return res.status(409).json({ message: 'This email is already registered.' });
+        }
+        const tenant = {
+            id: crypto.randomUUID(),
+            name,
+            businessName,
+            email,
+            role: 'manager',
+            isSuperuser: false,
+            suspended: false,
+            createdAt: now(),
+            lastLoginAt: null,
+            passwordHash: hashPassword(password)
+        };
+        tenants.push(tenant);
+        saveTenants();
+        res.status(201).json({ success: true, tenant: { id: tenant.id, name: tenant.name, businessName: tenant.businessName, email: tenant.email, suspended: false, createdAt: tenant.createdAt } });
+    });
+    app.put('/api/admin/superuser/tenants/:id', requireSuperuser, (req, res) => {
+        const tenant = tenants.find(t => t.id === req.params.id);
+        if (!tenant) return res.status(404).json({ message: 'Admin account not found.' });
+        if (typeof req.body?.name === 'string' && req.body.name.trim()) tenant.name = req.body.name.trim().slice(0, 100);
+        if (typeof req.body?.businessName === 'string' && req.body.businessName.trim()) tenant.businessName = req.body.businessName.trim().slice(0, 120);
+        if (typeof req.body?.suspended === 'boolean') {
+            tenant.suspended = req.body.suspended;
+            if (tenant.suspended) revokeStaffSessions(tenant.id);
+        }
+        if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
+            if (!validPassword(req.body.password)) return res.status(400).json({ message: 'Password must be 12–256 characters.' });
+            tenant.passwordHash = hashPassword(req.body.password);
+            revokeStaffSessions(tenant.id);
+        }
+        saveTenants();
+        res.json({ success: true });
+    });
+    app.delete('/api/admin/superuser/tenants/:id', requireSuperuser, (req, res) => {
+        const tenant = tenants.find(t => t.id === req.params.id);
+        if (!tenant) return res.status(404).json({ message: 'Admin account not found.' });
+        tenants = tenants.filter(t => t.id !== req.params.id);
+        saveTenants();
+        revokeStaffSessions(req.params.id);
+        res.json({ success: true });
+    });
     app.post('/api/admin/session', rateLimit, (req, res) => {
         if (!account) return res.status(503).json({ message: 'Admin account setup is required on the server.' });
         const email = emailOf(req.body?.email);
-        const user = email === account.email ? { ...account, id: 'owner', name: 'Manager', role: 'manager' } : staff.find((item) => item.email === email);
+        const tenant = tenants.find((item) => item.email === email);
+        const user = email === account.email
+            ? { ...account, id: 'owner', name: 'Superuser', role: 'manager', isSuperuser: true, tenantId: null, businessName: 'EA-Soft Platform' }
+            : tenant
+                ? { ...tenant, role: 'manager', isSuperuser: false, tenantId: tenant.id }
+                : staff.find((item) => item.email === email);
         const passwordOK = matches(req.body?.password, user?.passwordHash || account.passwordHash);
         if (!passwordOK || !user) return res.status(401).json({ message: 'Email or password is incorrect.' });
+        if (tenant?.suspended) return res.status(403).json({ message: 'Your admin account is suspended. Contact the Superuser.' });
+        if (tenant) {
+            tenant.lastLoginAt = now();
+            saveTenants();
+        }
         for (const [key, session] of sessions) if (session.expires <= now()) sessions.delete(key);
         if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
         const token = crypto.randomBytes(32).toString('hex');
